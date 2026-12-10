@@ -271,7 +271,9 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
       const text = typeof msg.text === "string" ? msg.text.trim() : "";
       const rawAttachments = Array.isArray(msg.attachments)
         ? (msg.attachments as Array<{
+            file_id?: string;
             file_url?: string;
+            cover_url?: string;
             file_name?: string;
             file_size?: number;
             content_type?: string;
@@ -330,9 +332,11 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
 
       const resolvedAttachments: Array<{
         type: string;
+        fileId?: string;
         fileName: string;
         filePath: string;
         fileUrl: string;
+        coverUrl?: string;
         fileSize: number;
         contentType: string;
       }> = [];
@@ -340,9 +344,12 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
       try {
         for (const att of rawAttachments) {
           const fileUrl = String(att.file_url || "").trim();
+          const coverUrl = typeof att.cover_url === "string" && att.cover_url.trim() ? att.cover_url.trim() : undefined;
+          const fileIdFromReq = typeof att.file_id === "string" && att.file_id.trim() ? att.file_id.trim() : undefined;
           const fileName = String(att.file_name || path.basename(fileUrl) || "file").trim();
           const fileSize = Number(att.file_size || 0);
           let filePath = "";
+          let resolvedFileId = fileIdFromReq;
           if (fileUrl.startsWith("/files/download/")) {
             const parts = fileUrl.replace("/files/download/", "").split("/");
             const fileId = parts.pop();
@@ -350,6 +357,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
             if (!fileId || !accountId || accountId !== client.accountId) {
               throw new Error(`Invalid or unauthorized file URL: ${fileName}`);
             }
+            resolvedFileId = resolvedFileId || fileId;
             filePath = fileStorage.getFilePath(fileId, accountId);
           } else {
             filePath = await downloadAndSaveFile(fileUrl, client.accountId);
@@ -358,9 +366,11 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           const mediaType = resolveInboundMediaType({ fileName, contentType });
           resolvedAttachments.push({
             type: mediaType,
+            fileId: resolvedFileId,
             fileName,
             filePath,
             fileUrl,
+            coverUrl,
             fileSize,
             contentType,
           });
@@ -403,6 +413,15 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
       const sessionBusy = inbox.isBusy(client.accountId, agentId, sessionId);
       const queueSnap = inbox.getQueueSnapshot(client.accountId, agentId, sessionId);
       const hasBacklog = queueSnap.queued.length > 0 || queueSnap.paused;
+      const messageAttachments: messageDB.MessageAttachment[] = resolvedAttachments.map((a) => ({
+        type: a.type,
+        fileId: a.fileId,
+        fileUrl: a.fileUrl,
+        coverUrl: a.coverUrl,
+        fileName: a.fileName,
+        fileSize: a.fileSize,
+        contentType: a.contentType,
+      }));
       const mediaPayload = primaryAtt
         ? {
             type: primaryAtt.type,
@@ -410,6 +429,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
             filePath: primaryAtt.filePath,
             contentType: primaryAtt.contentType,
             extraMedia: resolvedAttachments.slice(1).map((a) => ({
+              type: a.type,
               filePath: a.filePath,
               fileName: a.fileName,
               contentType: a.contentType,
@@ -433,6 +453,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           text: agentPromptText,
           displayText: storedContent,
           media: resolvedTurnMedia,
+          attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
         });
         if (steer) {
           sendToClientByAccountId(client.accountId, {
@@ -461,6 +482,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           displayText: storedContent,
           attachmentCount: resolvedAttachments.length,
           media: resolvedTurnMedia,
+          attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
           model: effectiveModel,
           thinkingLevel,
           run: async (item) => {
@@ -474,8 +496,11 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
               contentType: storedContentType,
               content: runDisplay,
               fileUrl: primaryAtt?.fileUrl,
+              coverUrl: primaryAtt?.coverUrl,
               fileName: primaryAtt?.fileName,
               fileSize: primaryAtt?.fileSize,
+              fileId: primaryAtt?.fileId,
+              attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
               requestId: item.requestId,
             });
             await noteSessionActivity({ sessionId, direction: "inbound", content: runDisplay });
@@ -497,8 +522,11 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
               contentType: storedContentType,
               content: runDisplay,
               fileUrl: primaryAtt?.fileUrl,
+              coverUrl: primaryAtt?.coverUrl,
               fileName: primaryAtt?.fileName,
               fileSize: primaryAtt?.fileSize,
+              fileId: primaryAtt?.fileId,
+              attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
               timestamp: savedQueuedMsg.createdAt,
             });
             try {
@@ -547,8 +575,11 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
         contentType: storedContentType,
         content: storedContent,
         fileUrl: primaryAtt?.fileUrl,
+        coverUrl: primaryAtt?.coverUrl,
         fileName: primaryAtt?.fileName,
         fileSize: primaryAtt?.fileSize,
+        fileId: primaryAtt?.fileId,
+        attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
         requestId,
       });
 
@@ -847,7 +878,7 @@ async function dispatchToAgent(
     fileName: string;
     filePath: string;
     contentType?: string;
-    extraMedia?: Array<{ filePath: string; fileName: string; contentType: string }>;
+    extraMedia?: Array<{ type?: string; filePath: string; fileName: string; contentType: string }>;
   },
   overrides?: { model?: string; thinkingLevel?: string; sessionId?: string },
   options: { internalCommand?: "stop"; sessionId?: string } = {},
@@ -874,7 +905,7 @@ async function dispatchToAgent(
           mimeType: media.contentType || getMimeTypeFromExt(media.fileName),
         },
         ...(media.extraMedia || []).map((extra) => ({
-          type: media.type as "image" | "audio" | "video" | "file",
+          type: (extra.type || resolveInboundMediaType({ fileName: extra.fileName, contentType: extra.contentType })) as "image" | "audio" | "video" | "file",
           fileName: extra.fileName,
           filePath: extra.filePath,
           mimeType: extra.contentType || getMimeTypeFromExt(extra.fileName),
@@ -928,13 +959,27 @@ async function dispatchToAgent(
       onSteerApplied: async (steers: SteerMessage[], step: number) => {
         for (const steer of steers) {
           const display = steer.displayText || steer.text;
+          const steerAttachments = Array.isArray(steer.attachments) && steer.attachments.length > 0
+            ? steer.attachments
+            : undefined;
+          const primarySteerAtt = steerAttachments?.[0];
+          const steerContentType =
+            steerAttachments && steerAttachments.length === 1 && primarySteerAtt?.type && !steer.text.trim()
+              ? primarySteerAtt.type
+              : "text";
           const savedSteerMsg = await messageDB.createMessage({
             accountId,
             agentId: resolvedAgentId,
             sessionId,
             direction: "inbound",
-            contentType: "text",
+            contentType: steerContentType,
             content: display,
+            fileUrl: primarySteerAtt?.fileUrl,
+            coverUrl: primarySteerAtt?.coverUrl,
+            fileName: primarySteerAtt?.fileName,
+            fileSize: primarySteerAtt?.fileSize,
+            fileId: primarySteerAtt?.fileId,
+            attachments: steerAttachments,
             requestId: steer.requestId,
           });
           await noteSessionActivity({ sessionId, direction: "inbound", content: display });
@@ -945,8 +990,14 @@ async function dispatchToAgent(
             agent_id: resolvedAgentId,
             session_id: sessionId,
             direction: "inbound",
-            contentType: "text",
+            contentType: steerContentType,
             content: display,
+            fileUrl: primarySteerAtt?.fileUrl,
+            coverUrl: primarySteerAtt?.coverUrl,
+            fileName: primarySteerAtt?.fileName,
+            fileSize: primarySteerAtt?.fileSize,
+            fileId: primarySteerAtt?.fileId,
+            attachments: steerAttachments,
             is_steer: true,
             timestamp: savedSteerMsg.createdAt,
           });

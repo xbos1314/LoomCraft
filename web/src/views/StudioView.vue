@@ -194,114 +194,161 @@
           </div>
           <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'inbound' ? 'user' : 'assistant'">
             <div class="msg-bubble" :class="{ 'msg-bubble--media': hasPrimaryMedia(m) }">
-              <!-- 1. Primary attached media / file from message.fileUrl -->
-              <template v-if="m.fileUrl">
-                <div v-if="getMessageMediaKind(m) === 'image'" class="msg-media-block">
+              <!-- 1. Attached media / files (supports single and multiple attachments) -->
+              <template v-if="hasPrimaryMedia(m)">
+                <div
+                  v-if="getMessageImageAttachments(m).length === 1"
+                  class="msg-media-block"
+                >
                   <img
                     class="msg-media-img"
-                    :src="resolveMediaUrl(m.fileUrl)"
-                    :alt="m.fileName || '图片'"
+                    :src="resolveMediaUrl(getMessageImageAttachments(m)[0].fileUrl)"
+                    :alt="getMessageImageAttachments(m)[0].fileName || '图片'"
                     loading="lazy"
-                    @click="openImageLightbox(resolveMediaUrl(m.fileUrl), m.fileName || '图片')"
+                    @click="openImageLightbox(resolveMediaUrl(getMessageImageAttachments(m)[0].fileUrl), getMessageImageAttachments(m)[0].fileName || '图片')"
                   />
-                  <div v-if="m.fileName" class="msg-media-caption">
-                    <span class="msg-media-caption__name" :title="m.fileName">{{ m.fileName }}</span>
+                  <div v-if="getMessageImageAttachments(m)[0].fileName" class="msg-media-caption">
+                    <span class="msg-media-caption__name" :title="getMessageImageAttachments(m)[0].fileName">{{ getMessageImageAttachments(m)[0].fileName }}</span>
                     <button
                       type="button"
                       class="msg-media-caption__btn"
                       title="下载图片"
-                      @click="downloadChatFile(m.fileUrl, m.fileName || 'image.png')"
+                      @click="downloadChatFile(getMessageImageAttachments(m)[0].fileUrl, getMessageImageAttachments(m)[0].fileName || 'image.png')"
                     >
                       <SvgIcon name="download" :size="12" />
                     </button>
                   </div>
                 </div>
 
-                <div v-else-if="getMessageMediaKind(m) === 'video'" class="msg-media-block">
-                  <video
-                    class="msg-media-video"
-                    controls
-                    playsinline
-                    preload="metadata"
-                    :poster="m.coverUrl ? resolveMediaUrl(m.coverUrl) : undefined"
-                    :src="resolveMediaUrl(m.fileUrl)"
-                  ></video>
-                  <div class="msg-media-caption">
-                    <span class="msg-media-caption__name" :title="m.fileName || '视频'">{{ m.fileName || '视频消息' }}</span>
-                    <button
-                      type="button"
-                      class="msg-media-caption__btn"
-                      title="下载视频"
-                      @click="downloadChatFile(m.fileUrl, m.fileName || 'video.mp4')"
-                    >
-                      <SvgIcon name="download" :size="12" />
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Voice bubble: an agent-produced `content_type: "audio"` row.
-                     Rendered like a messenger voice note — play/pause + a static
-                     waveform + duration — instead of the native <audio> chrome
-                     with a filename caption. -->
                 <div
-                  v-else-if="getMessageMediaKind(m) === 'audio'"
-                  class="voice-bubble"
-                  :class="{ 'voice-bubble--playing': playingVoiceId === String(m.id) }"
-                  :style="voiceBubbleStyle(m)"
-                  role="button"
-                  tabindex="0"
-                  :aria-label="`播放语音${formatVoiceDuration(m) ? '，' + formatVoiceDuration(m) : ''}`"
-                  @click="toggleVoice(m)"
-                  @keydown.enter.prevent="toggleVoice(m)"
-                  @keydown.space.prevent="toggleVoice(m)"
+                  v-else-if="getMessageImageAttachments(m).length > 1"
+                  class="msg-media-grid"
+                  :class="{ 'msg-media-grid--three': getMessageImageAttachments(m).length === 3 || getMessageImageAttachments(m).length >= 5 }"
                 >
-                  <span class="voice-bubble__icon">
-                    <SvgIcon :name="playingVoiceId === String(m.id) ? 'pause' : 'play'" :size="13" />
-                  </span>
-                  <span class="voice-bubble__wave" aria-hidden="true">
-                    <i
-                      v-for="(bar, barIndex) in VOICE_WAVE_BARS"
-                      :key="barIndex"
-                      :style="{ height: `${Math.round(bar * 100)}%` }"
-                      :class="{ 'is-lit': isVoiceBarLit(m, barIndex) }"
-                    ></i>
-                  </span>
-                  <span class="voice-bubble__dur">{{ formatVoiceDuration(m) || '··' }}</span>
-                </div>
-
-                <div v-else class="msg-file-card">
-                  <div class="msg-file-card__ico">
-                    <SvgIcon :name="attachmentIcon(m.fileName || m.fileUrl)" :size="16" />
-                  </div>
-                  <div class="msg-file-card__info">
-                    <div class="msg-file-card__name" :title="m.fileName || '文件'">{{ m.fileName || '未命名文件' }}</div>
-                    <div class="msg-file-card__meta">
-                      <span>{{ fileExtLabel(m.fileName || m.fileUrl) }}</span>
-                      <span v-if="m.fileSize">· {{ formatFileSize(m.fileSize) }}</span>
+                  <div
+                    v-for="(att, attIdx) in getMessageImageAttachments(m)"
+                    :key="`${att.fileUrl}_${attIdx}`"
+                    class="msg-media-grid__item"
+                  >
+                    <img
+                      class="msg-media-grid__img"
+                      :src="resolveMediaUrl(att.fileUrl)"
+                      :alt="att.fileName || `图片 ${attIdx + 1}`"
+                      loading="lazy"
+                      @click="openImageLightbox(resolveMediaUrl(att.fileUrl), att.fileName || `图片 ${attIdx + 1}`)"
+                    />
+                    <div v-if="att.fileName" class="msg-media-caption msg-media-caption--compact">
+                      <span class="msg-media-caption__name" :title="att.fileName">{{ att.fileName }}</span>
+                      <button
+                        type="button"
+                        class="msg-media-caption__btn"
+                        title="下载图片"
+                        @click="downloadChatFile(att.fileUrl, att.fileName || 'image.png')"
+                      >
+                        <SvgIcon name="download" :size="12" />
+                      </button>
                     </div>
                   </div>
-                  <div class="msg-file-card__actions">
-                    <button
-                      v-if="canPreviewChatFile(m.fileName || m.fileUrl)"
-                      type="button"
-                      class="msg-file-btn"
-                      title="在线预览"
-                      @click="openFilePreviewModal({ fileName: m.fileName || '文件', fileUrl: m.fileUrl })"
-                    >
-                      <SvgIcon name="eye" :size="13" />
-                      <span>预览</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="msg-file-btn"
-                      title="下载文件"
-                      @click="downloadChatFile(m.fileUrl, m.fileName || 'download')"
-                    >
-                      <SvgIcon name="download" :size="13" />
-                      <span>下载</span>
-                    </button>
-                  </div>
                 </div>
+
+                <template
+                  v-for="(att, attIdx) in getMessageNonImageAttachments(m)"
+                  :key="`${att.fileUrl}_${attIdx}`"
+                >
+                  <div v-if="getAttachmentMediaKind(att, m.contentType) === 'video'" class="msg-media-block">
+                    <video
+                      class="msg-media-video"
+                      controls
+                      playsinline
+                      preload="metadata"
+                      :poster="att.coverUrl ? resolveMediaUrl(att.coverUrl) : undefined"
+                      :src="resolveMediaUrl(att.fileUrl)"
+                    ></video>
+                    <div class="msg-media-caption">
+                      <span class="msg-media-caption__name" :title="att.fileName || '视频'">{{ att.fileName || '视频消息' }}</span>
+                      <button
+                        type="button"
+                        class="msg-media-caption__btn"
+                        title="下载视频"
+                        @click="downloadChatFile(att.fileUrl, att.fileName || 'video.mp4')"
+                      >
+                        <SvgIcon name="download" :size="12" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Voice bubble: an agent-produced `content_type: "audio"` row.
+                       Rendered like a messenger voice note — play/pause + a static
+                       waveform + duration — instead of the native <audio> chrome
+                       with a filename caption. -->
+                  <div
+                    v-else-if="getAttachmentMediaKind(att, m.contentType) === 'audio' && getMessageAttachments(m).length === 1"
+                    class="voice-bubble"
+                    :class="{ 'voice-bubble--playing': playingVoiceId === String(m.id) }"
+                    :style="voiceBubbleStyle(m)"
+                    role="button"
+                    tabindex="0"
+                    :aria-label="`播放语音${formatVoiceDuration(m) ? '，' + formatVoiceDuration(m) : ''}`"
+                    @click="toggleVoice(m)"
+                    @keydown.enter.prevent="toggleVoice(m)"
+                    @keydown.space.prevent="toggleVoice(m)"
+                  >
+                    <span class="voice-bubble__icon">
+                      <SvgIcon :name="playingVoiceId === String(m.id) ? 'pause' : 'play'" :size="13" />
+                    </span>
+                    <span class="voice-bubble__wave" aria-hidden="true">
+                      <i
+                        v-for="(bar, barIndex) in VOICE_WAVE_BARS"
+                        :key="barIndex"
+                        :style="{ height: `${Math.round(bar * 100)}%` }"
+                        :class="{ 'is-lit': isVoiceBarLit(m, barIndex) }"
+                      ></i>
+                    </span>
+                    <span class="voice-bubble__dur">{{ formatVoiceDuration(m) || '··' }}</span>
+                  </div>
+
+                  <div v-else-if="getAttachmentMediaKind(att, m.contentType) === 'audio'" class="msg-media-block msg-audio-block">
+                    <div class="msg-audio-head">
+                      <SvgIcon name="volume-2" :size="14" />
+                      <span class="msg-media-caption__name" :title="att.fileName || '音频'">{{ att.fileName || '音频文件' }}</span>
+                    </div>
+                    <audio class="msg-media-audio" controls preload="metadata" :src="resolveMediaUrl(att.fileUrl)"></audio>
+                  </div>
+
+                  <div v-else class="msg-file-card">
+                    <div class="msg-file-card__ico">
+                      <SvgIcon :name="attachmentIcon(att.fileName || att.fileUrl, att.contentType)" :size="16" />
+                    </div>
+                    <div class="msg-file-card__info">
+                      <div class="msg-file-card__name" :title="att.fileName || '文件'">{{ att.fileName || '未命名文件' }}</div>
+                      <div class="msg-file-card__meta">
+                        <span>{{ fileExtLabel(att.fileName || att.fileUrl) }}</span>
+                        <span v-if="att.fileSize">· {{ formatFileSize(att.fileSize) }}</span>
+                      </div>
+                    </div>
+                    <div class="msg-file-card__actions">
+                      <button
+                        v-if="canPreviewChatFile(att.fileName || att.fileUrl)"
+                        type="button"
+                        class="msg-file-btn"
+                        title="在线预览"
+                        @click="openFilePreviewModal({ fileName: att.fileName || '文件', fileUrl: att.fileUrl })"
+                      >
+                        <SvgIcon name="eye" :size="13" />
+                        <span>预览</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="msg-file-btn"
+                        title="下载文件"
+                        @click="downloadChatFile(att.fileUrl, att.fileName || 'download')"
+                      >
+                        <SvgIcon name="download" :size="13" />
+                        <span>下载</span>
+                      </button>
+                    </div>
+                  </div>
+                </template>
               </template>
 
               <!-- 2. Text / Markdown body (skipped if purely auto-placeholder for attached media) -->
@@ -1340,12 +1387,44 @@ interface ExtractedLocalFile {
   type: 'image' | 'video' | 'audio' | 'markdown' | 'code' | 'file';
 }
 
+interface NormalizedAttachment {
+  type?: string;
+  fileUrl: string;
+  coverUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  contentType?: string;
+  fileId?: string;
+}
+
+function normalizeAttachmentsList(rawList: any): NormalizedAttachment[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: NormalizedAttachment[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const fileUrl = String(item.fileUrl || item.file_url || '').trim();
+    if (!fileUrl) continue;
+    out.push({
+      type: typeof item.type === 'string' ? item.type : undefined,
+      fileUrl,
+      coverUrl: String(item.coverUrl || item.cover_url || '').trim() || undefined,
+      fileName: String(item.fileName || item.file_name || '').trim() || undefined,
+      fileSize: Number(item.fileSize ?? item.file_size ?? 0) || 0,
+      contentType: String(item.contentType || item.content_type || '').trim() || undefined,
+      fileId: String(item.fileId || item.file_id || '').trim() || undefined,
+    });
+  }
+  return out;
+}
+
 function normalizeChatMessage(raw: any): any {
   if (!raw || typeof raw !== 'object') return raw;
-  const fileUrl = raw.fileUrl || raw.file_url || '';
-  const coverUrl = raw.coverUrl || raw.cover_url || '';
-  const fileName = raw.fileName || raw.file_name || '';
-  const fileSize = Number(raw.fileSize ?? raw.file_size ?? 0) || 0;
+  const attachments = normalizeAttachmentsList(raw.attachments);
+  const firstAtt = attachments[0];
+  const fileUrl = raw.fileUrl || raw.file_url || firstAtt?.fileUrl || '';
+  const coverUrl = raw.coverUrl || raw.cover_url || firstAtt?.coverUrl || '';
+  const fileName = raw.fileName || raw.file_name || firstAtt?.fileName || '';
+  const fileSize = Number(raw.fileSize ?? raw.file_size ?? firstAtt?.fileSize ?? 0) || 0;
   const duration = Number(raw.duration ?? 0) || 0;
   const contentType = raw.contentType || raw.content_type || 'text';
   return {
@@ -1360,14 +1439,66 @@ function normalizeChatMessage(raw: any): any {
     fileName,
     fileSize,
     duration,
-    fileId: raw.fileId || raw.file_id || '',
+    fileId: raw.fileId || raw.file_id || firstAtt?.fileId || '',
+    attachments: attachments.length > 0 ? attachments : undefined,
     app_id: raw.app_id || raw.appId || '',
     document_id: raw.document_id || raw.documentId || '',
     createdAt: raw.createdAt || raw.created_at || raw.timestamp || Date.now(),
   };
 }
 
+function getMessageAttachments(m: any): NormalizedAttachment[] {
+  if (!m) return [];
+  if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+    return m.attachments.filter((a: any) => a && typeof a.fileUrl === 'string' && a.fileUrl.trim().length > 0);
+  }
+  if (m.fileUrl) {
+    return [
+      {
+        type: m.contentType,
+        fileUrl: m.fileUrl,
+        coverUrl: m.coverUrl || undefined,
+        fileName: m.fileName || undefined,
+        fileSize: m.fileSize || 0,
+        contentType: m.contentType,
+        fileId: m.fileId || undefined,
+      },
+    ];
+  }
+  return [];
+}
+
+function getAttachmentMediaKind(att: NormalizedAttachment, fallbackContentType?: string): 'image' | 'video' | 'audio' | 'file' {
+  const explicit = String(att?.type || '').toLowerCase();
+  if (explicit === 'image') return 'image';
+  if (explicit === 'video') return 'video';
+  if (explicit === 'audio' || explicit === 'voice') return 'audio';
+  const mime = String(att?.contentType || '').toLowerCase();
+  if (mime === 'image' || mime.startsWith('image/')) return 'image';
+  if (mime === 'video' || mime.startsWith('video/')) return 'video';
+  if (mime === 'audio' || mime === 'voice' || mime.startsWith('audio/')) return 'audio';
+  const refStr = `${att?.fileName || ''} ${att?.fileUrl || ''}`;
+  if (IMAGE_EXT_RE.test(refStr)) return 'image';
+  if (VIDEO_EXT_RE.test(refStr)) return 'video';
+  if (AUDIO_EXT_RE.test(refStr)) return 'audio';
+  const fb = String(fallbackContentType || '').toLowerCase();
+  if (fb === 'image') return 'image';
+  if (fb === 'video') return 'video';
+  if (fb === 'audio' || fb === 'voice') return 'audio';
+  return 'file';
+}
+
+function getMessageImageAttachments(m: any): NormalizedAttachment[] {
+  return getMessageAttachments(m).filter((att) => getAttachmentMediaKind(att, m?.contentType) === 'image');
+}
+
+function getMessageNonImageAttachments(m: any): NormalizedAttachment[] {
+  return getMessageAttachments(m).filter((att) => getAttachmentMediaKind(att, m?.contentType) !== 'image');
+}
+
 function getMessageMediaKind(m: any): 'image' | 'video' | 'audio' | 'file' {
+  const first = getMessageAttachments(m)[0];
+  if (first) return getAttachmentMediaKind(first, m?.contentType);
   const ct = String(m?.contentType || '').toLowerCase();
   if (ct === 'image') return 'image';
   if (ct === 'video') return 'video';
@@ -1380,7 +1511,7 @@ function getMessageMediaKind(m: any): 'image' | 'video' | 'audio' | 'file' {
 }
 
 function hasPrimaryMedia(m: any): boolean {
-  return Boolean(m?.fileUrl);
+  return getMessageAttachments(m).length > 0;
 }
 
 function fileExtLabel(nameOrUrl: string): string {
@@ -1614,7 +1745,7 @@ interface RemoteMediaRef {
 const PROTECTED_MEDIA_URL_RE = /\/(?:files|voices)\/download\/[^\s)\]<>"'`\\]+/g;
 
 function getMessageRemoteMedia(m: any): RemoteMediaRef[] {
-  if (!m || m.fileUrl || typeof m.content !== 'string') return [];
+  if (!m || hasPrimaryMedia(m) || typeof m.content !== 'string') return [];
   if (!m.content.includes('/download/')) return [];
   const found: RemoteMediaRef[] = [];
   const seen = new Set<string>();
@@ -1655,15 +1786,20 @@ async function openProtectedFileUrl(href: string) {
 function stripRedundantMediaPlaceholder(m: any): string {
   let text = String(m?.content || '').trim();
   if (!text) return '';
-  if (m?.fileUrl) {
+  const atts = getMessageAttachments(m);
+  if (atts.length > 0) {
     // Strip exact auto-generated placeholders like "[image: foo.png]" or "[file: bar.pdf]"
     if (/^\[(image|video|audio|voice|file):\s*[^\]]+\]$/i.test(text)) {
       return '';
     }
-    // Strip leading "[附件: xxx]" line when that file is already shown in the media card
-    if (m.fileName) {
-      const escaped = String(m.fileName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      text = text.replace(new RegExp(`^\\[附件:\\s*${escaped}\\]\\s*`, 'i'), '').trim();
+    // Strip leading "[附件: xxx]" tags for every attachment already shown in media cards
+    const escapedNames = atts
+      .map((att) => String(att.fileName || '').trim())
+      .filter(Boolean)
+      .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (escapedNames.length > 0) {
+      const tagRe = new RegExp(`^(?:\\[附件:\\s*(?:${escapedNames.join('|')})\\]\\s*)+`, 'i');
+      text = text.replace(tagRe, '').trim();
     }
   }
   return text;
@@ -3190,6 +3326,7 @@ async function sendText(deliveryMode: 'auto' | 'queue' | 'steer' = 'auto') {
     }
     const uploadedAttachments: Array<{
       file_url: string;
+      cover_url?: string;
       file_name: string;
       file_size: number;
       content_type: string;
@@ -3207,6 +3344,7 @@ async function sendText(deliveryMode: 'auto' | 'queue' | 'steer' = 'auto') {
       uploadedAttachments.push({
         file_id: uploaded.id,
         file_url: uploaded.file_url,
+        cover_url: uploaded.cover_url || undefined,
         file_name: uploaded.file_name || item.name,
         file_size: uploaded.file_size ?? item.size,
         content_type: uploaded.content_type || item.type || 'application/octet-stream',
@@ -3254,7 +3392,10 @@ async function sendText(deliveryMode: 'auto' | 'queue' | 'steer' = 'auto') {
       content: displayContent,
       fileName: firstAtt?.file_name || '',
       fileUrl: firstAtt?.file_url || '',
+      coverUrl: firstAtt?.cover_url || '',
       fileSize: firstAtt?.file_size || 0,
+      fileId: firstAtt?.file_id || '',
+      attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
       createdAt: Date.now(),
     });
     messages.value.push(localMsg);
@@ -4772,6 +4913,43 @@ onUnmounted(() => {
 }
 .msg-media-block:last-of-type {
   margin-bottom: 0;
+}
+.msg-media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: min(300px, 100%);
+  margin-bottom: 6px;
+}
+.msg-media-grid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: min(390px, 100%);
+}
+.msg-media-grid__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.msg-media-grid__img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 200px;
+  border-radius: 10px;
+  cursor: zoom-in;
+  background: rgba(15, 23, 42, 0.35);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  object-fit: cover;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.msg-media-grid__img:hover {
+  transform: scale(1.015);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+.msg-media-caption--compact {
+  font-size: 11px;
+  gap: 4px;
 }
 .msg-media-img {
   display: block;

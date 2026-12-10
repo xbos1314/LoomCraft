@@ -47,12 +47,23 @@ export interface DeliveredMessage {
   kind?: 'block' | 'final';
 }
 
+export interface SteerAttachmentMeta {
+  type?: string;
+  fileUrl: string;
+  coverUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  contentType?: string;
+  fileId?: string;
+}
+
 export interface SteerMessage {
   id: string;
   requestId?: string;
   text: string;
   displayText?: string;
   media?: TurnMedia[];
+  attachments?: SteerAttachmentMeta[];
   enqueuedAt: number;
 }
 

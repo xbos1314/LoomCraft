@@ -30,29 +30,57 @@ function extractIdsFromFileUrl(fileUrl: string): [string, string] | null {
 }
 
 async function deleteMessageLocalFileIfNeeded(message: Message | null): Promise<void> {
-  if (!message?.fileUrl || !shouldDeleteLocalFileOnMessageRemoval({
-    direction: message.direction,
-    contentType: message.contentType,
-    fileName: message.fileName,
-    fileUrl: message.fileUrl,
-  })) {
-    return;
+  if (!message) return;
+
+  const targets: Array<{ fileUrl: string; fileName?: string; contentType: string }> = [];
+  const seen = new Set<string>();
+  const addTarget = (fileUrl: string | undefined, fileName: string | undefined, contentType: string) => {
+    const cleanUrl = String(fileUrl || '').trim();
+    if (!cleanUrl || seen.has(cleanUrl)) return;
+    seen.add(cleanUrl);
+    targets.push({ fileUrl: cleanUrl, fileName, contentType });
+  };
+
+  addTarget(message.fileUrl, message.fileName, message.contentType);
+  for (const att of message.attachments || []) {
+    addTarget(att.fileUrl, att.fileName, att.type || att.contentType || message.contentType);
   }
 
-  const ids = extractIdsFromFileUrl(message.fileUrl);
-  if (!ids) {
-    return;
-  }
+  for (const target of targets) {
+    if (!shouldDeleteLocalFileOnMessageRemoval({
+      direction: message.direction,
+      contentType: target.contentType,
+      fileName: target.fileName,
+      fileUrl: target.fileUrl,
+    })) {
+      continue;
+    }
 
-  const [accountId, fileId] = ids;
-  if (fileExists(fileId, accountId)) {
-    deleteLocalFile(fileId, accountId);
-  }
+    const ids = extractIdsFromFileUrl(target.fileUrl);
+    if (!ids) {
+      continue;
+    }
 
-  await deleteFileRecordByFileId(fileId);
+    const [accountId, fileId] = ids;
+    if (fileExists(fileId, accountId)) {
+      deleteLocalFile(fileId, accountId);
+    }
+
+    await deleteFileRecordByFileId(fileId);
+  }
 }
 
 // ============ Types ============
+
+export interface MessageAttachment {
+  type?: string;
+  fileUrl: string;
+  coverUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  contentType?: string;
+  fileId?: string;
+}
 
 export interface Message {
   id: string;
@@ -69,6 +97,7 @@ export interface Message {
   duration?: number;
   requestId?: string;
   fileId?: string;  // 文件服务器返回的文件ID
+  attachments?: MessageAttachment[];
   status: string;
   read: number;
   createdAt: number;
@@ -89,6 +118,7 @@ export interface CreateMessageParams {
   duration?: number;
   requestId?: string;
   fileId?: string;  // 文件服务器返回的文件ID
+  attachments?: MessageAttachment[];
 }
 
 export interface QueryMessagesParams {
@@ -168,6 +198,7 @@ async function initDb(): Promise<SqlJsDatabase> {
       duration INTEGER,
       request_id TEXT,
       file_id TEXT,
+      attachments_json TEXT,
       status TEXT NOT NULL DEFAULT 'completed',
       read INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -188,6 +219,11 @@ async function initDb(): Promise<SqlJsDatabase> {
   }
   try {
     db.run('ALTER TABLE messages ADD COLUMN session_id TEXT');
+  } catch {
+    // 列可能已存在，忽略错误
+  }
+  try {
+    db.run('ALTER TABLE messages ADD COLUMN attachments_json TEXT');
   } catch {
     // 列可能已存在，忽略错误
   }
@@ -222,10 +258,15 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
   return withDb((database) => {
     const id = randomUUID();
     const now = Date.now();
+    const cleanAttachments =
+      Array.isArray(params.attachments) && params.attachments.length > 0
+        ? params.attachments.filter((att) => Boolean(att && typeof att.fileUrl === 'string' && att.fileUrl.trim()))
+        : [];
+    const attachmentsJson = cleanAttachments.length > 0 ? JSON.stringify(cleanAttachments) : null;
 
     database.run(`
-      INSERT INTO messages (id, account_id, agent_id, session_id, direction, content_type, content, file_url, cover_url, file_name, file_size, duration, request_id, file_id, status, read, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', 0, ?, ?)
+      INSERT INTO messages (id, account_id, agent_id, session_id, direction, content_type, content, file_url, cover_url, file_name, file_size, duration, request_id, file_id, attachments_json, status, read, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', 0, ?, ?)
     `, [
       id,
       params.accountId,
@@ -241,6 +282,7 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
       params.duration ?? null,
       params.requestId ?? null,
       params.fileId ?? null,
+      attachmentsJson,
       now,
       now,
     ]);
@@ -262,6 +304,7 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
       duration: params.duration,
       requestId: params.requestId,
       fileId: params.fileId,
+      attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       status: 'completed',
       read: 0,
       createdAt: now,
@@ -721,11 +764,64 @@ export async function getFirstInboundMessage(accountId: string, agentId: string)
 
 // ============ Helper ============
 
+function parseAttachmentsJson(raw: string | number | null | undefined): MessageAttachment[] | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    const normalized = parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item): MessageAttachment | null => {
+        const fileUrl = typeof item.fileUrl === 'string'
+          ? item.fileUrl.trim()
+          : typeof item.file_url === 'string'
+            ? item.file_url.trim()
+            : '';
+        if (!fileUrl) return null;
+        return {
+          type: typeof item.type === 'string' ? item.type : undefined,
+          fileUrl,
+          coverUrl: typeof item.coverUrl === 'string'
+            ? item.coverUrl
+            : typeof item.cover_url === 'string'
+              ? item.cover_url
+              : undefined,
+          fileName: typeof item.fileName === 'string'
+            ? item.fileName
+            : typeof item.file_name === 'string'
+              ? item.file_name
+              : undefined,
+          fileSize: typeof item.fileSize === 'number'
+            ? item.fileSize
+            : typeof item.file_size === 'number'
+              ? item.file_size
+              : undefined,
+          contentType: typeof item.contentType === 'string'
+            ? item.contentType
+            : typeof item.content_type === 'string'
+              ? item.content_type
+              : undefined,
+          fileId: typeof item.fileId === 'string'
+            ? item.fileId
+            : typeof item.file_id === 'string'
+              ? item.file_id
+              : undefined,
+        };
+      })
+      .filter((item): item is MessageAttachment => item !== null);
+    return normalized.length > 0 ? normalized : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function rowToMessage(columns: string[], values: (string | number | null)[]): Message {
   const row: Record<string, string | number | null> = {};
   columns.forEach((col, i) => {
     row[col] = values[i];
   });
+
+  const attachments = parseAttachmentsJson(row.attachments_json);
 
   return {
     id: row.id as string,
@@ -742,6 +838,7 @@ function rowToMessage(columns: string[], values: (string | number | null)[]): Me
     duration: row.duration as number | undefined,
     requestId: row.request_id as string | undefined,
     fileId: row.file_id as string | undefined,
+    attachments,
     status: row.status as string,
     read: row.read as number,
     createdAt: row.created_at as number,

@@ -4,6 +4,7 @@ import type {
   AgentActivityStatus,
   QueuedTurnSummary,
   SessionQueueSnapshot,
+  SteerAttachmentMeta,
   SteerMessage,
   TurnMedia,
 } from '../types.js';
@@ -50,6 +51,7 @@ export interface EnqueueTurnPayload {
   displayText: string;
   attachmentCount?: number;
   media?: TurnMedia[];
+  attachments?: SteerAttachmentMeta[];
   model?: string;
   thinkingLevel?: string;
   /** Called once the item is popped from the queue and ready to run. */
@@ -63,6 +65,7 @@ interface InternalQueuedJob {
   displayText: string;
   attachmentCount: number;
   media?: TurnMedia[];
+  attachments?: SteerAttachmentMeta[];
   model?: string;
   thinkingLevel?: string;
   enqueuedAt: number;
@@ -256,6 +259,7 @@ export class InboxManager {
       displayText: payload.displayText || payload.text,
       attachmentCount: payload.attachmentCount ?? payload.media?.length ?? 0,
       media: payload.media,
+      attachments: payload.attachments,
       model: payload.model,
       thinkingLevel: payload.thinkingLevel,
       enqueuedAt: Date.now(),
@@ -324,6 +328,7 @@ export class InboxManager {
         text: job.text,
         displayText: job.displayText,
         media: job.media,
+        attachments: job.attachments,
         enqueuedAt: Date.now(),
       };
       state.steerQueue.push(steer);
