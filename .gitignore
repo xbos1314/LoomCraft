@@ -34,5 +34,6 @@ archived_sessions/
 .claude/
 tmp/
 
-# Local agent workspace metadata (never shipped)
+# Local agent workspace metadata & implementation plans (never shipped)
 .workbuddy/
+docs/plans/
