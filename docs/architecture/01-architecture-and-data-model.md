@@ -143,7 +143,7 @@
 
 | 帧 | 字段 | 说明 |
 |---|---|---|
-| `send_text` | `text`、`agent_id`、`request_id`、`model?`、`thinking_level?`、`attachments?` | 发消息；`agent_id` 缺省用默认智能体 |
+| `send_text` | `text`、`agent_id`、`request_id`、`model?`、`attachments?` | 发消息；`agent_id` 缺省用默认智能体。`thinking_level` / `thinking_effort` 仍可发送但会被忽略（思考强度只由模型与全局配置决定） |
 | `send_image` / `send_audio` / `send_voice` / `send_video` / `send_file` | 媒体描述 | 媒体消息，落库后走同一 Turn 流程 |
 | `stop_agent` | `agent_id` | 中止当前 Turn，毫秒级取消 LLM 请求与工具 |
 | `ping` | — | 心跳 |

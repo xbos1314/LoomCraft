@@ -166,7 +166,7 @@ async function dispatchToAgent(
   agentId: string,
   content: string,
   extra: Record<string, unknown> = {},
-  overrides: { model?: string; thinkingLevel?: string; sessionId?: string } = {},
+  overrides: { model?: string; sessionId?: string } = {},
 ): Promise<void> {
   await runSurfaceTurn({
     accountId,
@@ -178,6 +178,5 @@ async function dispatchToAgent(
     text: content,
     source: 'project',
     model: overrides.model,
-    thinkingLevel: overrides.thinkingLevel,
   });
 }

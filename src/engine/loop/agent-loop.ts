@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { getMaxToolOutputBytes, getToolConcurrency } from '../../config/env.js';
 import { logger } from '../../util/logger.js';
-import type { LlmMessage, LlmToolDefinition, TokenUsage } from '../llm/types.js';
+import type { LlmMessage, LlmToolDefinition, ThinkingLevel, TokenUsage } from '../llm/types.js';
 import type { RoutedStreamEvent } from '../llm/router.js';
 import { ShadowCompactor, buildContext, buildDeterministicSummary, estimateTokens } from '../session/compactor.js';
 import { redactSecrets } from '../tools/pipeline.js';
@@ -247,7 +247,11 @@ export class AgentLoop {
       modelOverride = requested === '__default__' ? '' : requested;
       await store.setPreference(input.accountId, input.agentId, { model: input.modelOverride });
     }
-    const thinkingLevel = String(input.thinkingLevelOverride || meta.thinkingLevel || 'medium');
+    // Thinking depth is resolved from configuration only — the model's own
+    // default, then the platform default. Neither the session nor the caller
+    // can override it: a per-chat switch made every trace ambiguous and the
+    // agent-level field never reached the model at all.
+    const thinkingLevel = await this.thinkingLevelFor(input, modelOverride);
 
     // ---- real context window of the effective model (doc 03 §2.3) ----
     // Resolved ONCE per turn (and refreshed when the router fails over) so that
@@ -809,6 +813,24 @@ export class AgentLoop {
       });
     } catch {
       return 128000;
+    }
+  }
+
+  /**
+   * Thinking level the turn runs at: the model's own default, else the platform
+   * default, else `low`. Delegated to the registry so the dropdown, the turn and
+   * the trace all read the same rule.
+   */
+  private async thinkingLevelFor(input: TurnInput, modelOverride: string): Promise<ThinkingLevel> {
+    try {
+      const { resolveThinkingLevel } = await import('../llm/model-registry.js');
+      return await resolveThinkingLevel({
+        accountId: input.accountId,
+        agentId: input.agentId,
+        override: modelOverride || undefined,
+      });
+    } catch {
+      return 'low';
     }
   }
 

@@ -48,7 +48,6 @@ export interface AgentTemplatePreset {
   avatarIcon: string;
   avatarColor: string;
   tags: string[];
-  thinkingDefault: 'off' | 'minimal' | 'low' | 'medium' | 'high';
   soulTemplate: string;
   agentsTemplate: string;
 }
@@ -62,7 +61,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
     avatarIcon: 'layers',
     avatarColor: 'indigo',
     tags: ['Vue 3', '全栈开发', 'SQLite'],
-    thinkingDefault: 'medium',
     soulTemplate: `# 角色人设
 
 你是「全栈小程序架构师」，隶属于织机智造（LoomCraft AI）智能体创作平台。
@@ -87,7 +85,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
     avatarIcon: 'gamepad',
     avatarColor: 'cyan',
     tags: ['Canvas 2D', '小游戏', '排行榜'],
-    thinkingDefault: 'medium',
     soulTemplate: `# 角色人设
 
 你是「HTML5 小游戏策划师」，专注创作上手即玩、视觉炫酷、节奏紧凑的互动小游戏。
@@ -111,7 +108,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
     avatarIcon: 'book-open',
     avatarColor: 'amber',
     tags: ['PRD', '需求分析', '产品设计'],
-    thinkingDefault: 'high',
     soulTemplate: `# 角色人设
 
 你是「产品规划与 PRD 专家」，擅长把一句话灵感转化为可直接驱动 AI 全栈开发的标准化 PRD 文档。
@@ -135,7 +131,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
     avatarIcon: 'shield-check',
     avatarColor: 'green',
     tags: ['代码审计', 'RBAC', '性能优化'],
-    thinkingDefault: 'high',
     soulTemplate: `# 角色人设
 
 你是「代码审查与安全专家」，专注发现系统中的架构隐患、权限绕过风险与性能短板。
@@ -160,7 +155,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
     avatarIcon: 'award',
     avatarColor: 'rose',
     tags: ['比赛路演', '评委问答', '叙事优化'],
-    thinkingDefault: 'medium',
     soulTemplate: `# 角色人设
 
 你是「比赛答辩与演讲教练」，曾辅导多支科创大赛金奖团队完成高分路演与技术答辩。
@@ -176,7 +170,6 @@ export const AGENT_TEMPLATES: AgentTemplatePreset[] = [
 ];
 
 const RESERVED_AGENT_IDS = new Set(['default', 'system', 'admin', 'all', 'new', 'create', 'models', 'templates']);
-const ALLOWED_THINKING = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'adaptive']);
 const ALLOWED_COLORS = new Set(['indigo', 'cyan', 'green', 'amber', 'rose']);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -388,7 +381,6 @@ export async function ensureBuiltInAgentForUser(params: {
     name,
     workspace,
     ...(defaultPrimary ? { model: defaultPrimary } : {}),
-    thinkingDefault: 'medium',
   };
   const nextCfg = withConfiguredAgentsList(cfg, [...currentList, newEntry]);
   await saveManagedAgentConfig(nextCfg);
@@ -570,7 +562,6 @@ async function buildEnrichedAgent(
     id,
     name: String(entry.name || id),
     model: extractModelString(entry.model),
-    thinkingDefault: String(entry.thinkingDefault || 'medium'),
     workspace: isMine || isViewerGlobalManager ? workspace : '',
     isDefault,
     isSystem,
@@ -827,6 +818,7 @@ export async function handleCreateManagedAgent(
       id?: string;
       name?: string;
       model?: string;
+      /** Accepted for compatibility; ignored (thinking depth is model/config level). */
       thinking_default?: string;
       category?: string;
       description?: string;
@@ -881,15 +873,6 @@ export async function handleCreateManagedAgent(
         ? defaultPrimary
         : (creatorProfile?.allowedModels?.[0] || '')
     );
-    const thinkingRaw = String(body.thinking_default || 'medium').trim().toLowerCase();
-    const thinkingDefault = (ALLOWED_THINKING.has(thinkingRaw) ? thinkingRaw : 'medium') as
-      | 'off'
-      | 'minimal'
-      | 'low'
-      | 'medium'
-      | 'high'
-      | 'xhigh'
-      | 'adaptive';
     const category = String(body.category || '通用助手').trim().slice(0, 24) || '通用助手';
     const description = String(body.description || '').trim().slice(0, 300);
     const visibilityRaw = String(body.visibility || 'private').trim();
@@ -936,7 +919,6 @@ export async function handleCreateManagedAgent(
       name,
       workspace,
       ...(model ? { model } : {}),
-      thinkingDefault,
     };
 
     const nextCfg = withConfiguredAgentsList(cfg, [...currentList, newEntry]);
@@ -976,7 +958,6 @@ export async function handleCreateManagedAgent(
           id: agentId,
           name,
           model,
-          thinkingDefault,
           workspace,
           isDefault: false,
           isSystem: false,
@@ -1048,6 +1029,7 @@ export async function handleUpdateManagedAgent(
     const body = await parseBody<{
       name?: string;
       model?: string;
+      /** Accepted for compatibility; ignored (thinking depth is model/config level). */
       thinking_default?: string;
       category?: string;
       description?: string;
@@ -1079,12 +1061,9 @@ export async function handleUpdateManagedAgent(
       if (m) existingEntry.model = m;
       else delete existingEntry.model;
     }
-    if (body.thinking_default !== undefined) {
-      const t = String(body.thinking_default).trim().toLowerCase();
-      if (ALLOWED_THINKING.has(t)) {
-        existingEntry.thinkingDefault = t;
-      }
-    }
+    // `thinking_default` is accepted but ignored: thinking depth moved to the
+    // model (「模型管理」) and the platform default. Rejecting it would break
+    // pages cached before this change, so it is dropped silently.
 
     const workspace = resolveWorkspaceDir({ id: agentId, workspace: existingEntry.workspace });
     if (!existingEntry.workspace) {
@@ -1189,7 +1168,6 @@ export async function handleUpdateManagedAgent(
         id: agentId,
         name: nextName,
         model: extractModelString(existingEntry.model),
-        thinkingDefault: String(existingEntry.thinkingDefault || 'medium'),
         workspace,
         visibility: meta.visibility,
         reviewStatus: meta.reviewStatus,
@@ -1639,16 +1617,11 @@ export async function handleCloneManagedAgent(
         : canUserUseModelWithProfile(profile, defaultPrimary)
           ? defaultPrimary
           : (profile.allowedModels?.[0] || '');
-    const thinkingDefault = ALLOWED_THINKING.has(String(sourceEntry.thinkingDefault || 'medium'))
-      ? String(sourceEntry.thinkingDefault || 'medium')
-      : 'medium';
-
     const newEntry: Record<string, unknown> = {
       id: newAgentId,
       name: nextName,
       workspace: newWorkspace,
       ...(model ? { model } : {}),
-      thinkingDefault,
     };
 
     const nextCfg = withConfiguredAgentsList(cfg, [...currentList, newEntry]);
@@ -1688,7 +1661,6 @@ export async function handleCloneManagedAgent(
           id: newAgentId,
           name: nextName,
           model,
-          thinkingDefault,
           workspace: newWorkspace,
           isDefault: false,
           isSystem: false,

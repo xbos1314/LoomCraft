@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS model_entries (
   name TEXT NOT NULL,
   alias TEXT NOT NULL DEFAULT '',
   reasoning INTEGER NOT NULL DEFAULT 0,
+  thinking_default TEXT NOT NULL DEFAULT '',    -- '' = 未指定，跟随会话/平台默认
   input_modalities_json TEXT NOT NULL DEFAULT '["text"]',
   context_window INTEGER NOT NULL DEFAULT 128000,
   max_tokens INTEGER NOT NULL DEFAULT 8192,
@@ -126,7 +127,24 @@ export type LlmStreamEvent =
 
 第 2 步这一条专门解决"切回默认模型后仍在用旧模型"的问题：`__default__` 必须真的清掉覆盖值，而不是写入一个空模型。
 
-### 4.2 重试与 Fallback
+### 4.2 思考强度解析优先级
+
+思考强度是**模型的属性**，只在两处配置，运行时没有第三个入口：
+
+1. 该模型的 `model_entries.thinking_default`（「模型管理」每个模型单独设置）；
+2. `platform_settings['model.thinking_default']`（全局默认，初始 `low`）。
+
+`resolveThinkingLevel()` 同时服务回合、模型下拉（`default_thinking_level`）与 trace，保证三者口径一致。没有请求级、会话级、智能体级覆盖：
+
+- **请求级**（`thinking_level` / `thinking_effort`）已移除。WS 层仍会收到这两个字段但直接忽略——同一个模型在同一个会话里忽高忽低，trace 无法解释，成本也无法预估。
+- **会话级**已移除。`meta.json` 不再写 `thinkingLevel`，旧文件里的残留字段读时忽略。
+- **智能体级**已移除。`managed_agents.thinking_default` 保留列（删列要重建表）但恒写空串，接口静默忽略 `thinking_default` 入参而不是返回 400，否则改动前缓存的页面会存不进去。
+
+兜底是 `low` 而不是 `medium`：部分服务商只认 `low` 不认 `medium`，兜底值必须是兼容面最宽的那个。
+
+非推理模型（`reasoning = 0`）只能运行在 `off`，因此接口层不允许为其保存 `thinking_default`；适配器也不会把档位传给它们（`req.model.reasoning` 为假时整段省略）。
+
+### 4.3 重试与 Fallback
 
 只在**尚未向用户输出任何文本或工具结果之前**触发：
 

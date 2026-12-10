@@ -128,12 +128,11 @@ describe('session JSONL store', () => {
     expect(await store.readSessionEvents(ACCOUNT, AGENT, oldSession)).toHaveLength(7);
   });
 
-  it('persists model and thinking preferences, and clears overrides with "__default__"', async () => {
+  it('persists the model preference and clears overrides with "__default__"', async () => {
     const store = new SessionStore(tmpDir);
-    await store.setPreference(ACCOUNT, AGENT, { model: 'deepseek/deepseek-v4-flash', thinkingLevel: 'high' });
+    await store.setPreference(ACCOUNT, AGENT, { model: 'deepseek/deepseek-v4-flash' });
     expect(await store.getPreference(ACCOUNT, AGENT)).toEqual({
       model: 'deepseek/deepseek-v4-flash',
-      thinkingLevel: 'high',
     });
     await store.setPreference(ACCOUNT, AGENT, { model: '__default__' });
     expect((await store.getPreference(ACCOUNT, AGENT)).model).toBe('');

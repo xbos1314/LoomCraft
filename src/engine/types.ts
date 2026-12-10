@@ -263,7 +263,6 @@ export interface TurnInput {
   media?: TurnMedia[];
   /** `'__default__'` explicitly clears a previous session model override. */
   modelOverride?: string;
-  thinkingLevelOverride?: ThinkingLevel;
   metadata?: Record<string, unknown>;
   onStreamDelta?: (evt: TurnStreamDelta) => void;
   onActivity?: (evt: AgentActivityEvent) => void;
@@ -301,7 +300,6 @@ export interface TurnResult {
 
 export interface AgentSessionPreference {
   model: string;
-  thinkingLevel: string;
 }
 
 export interface AgentEngine {
@@ -324,7 +322,7 @@ export interface AgentEngine {
   setSessionPreference(
     accountId: string,
     agentId: string,
-    pref: { model?: string; thinkingLevel?: string },
+    pref: { model?: string },
   ): Promise<void>;
 }
 

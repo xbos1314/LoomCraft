@@ -136,7 +136,6 @@
               <SvgIcon :name="visibilityIcon(ag.visibility)" :size="11" />
               <span>{{ visibilityLabel(ag.visibility) }}</span>
             </span>
-            <span class="badge">思考: {{ ag.thinkingDefault || 'medium' }}</span>
           </div>
 
           <div v-if="ag.tags?.length" class="agent-tags">
@@ -303,15 +302,6 @@
                 <option v-for="m in models" :key="m.model" :value="m.model">{{ m.displayName }}</option>
               </select>
             </div>
-            <div class="field">
-              <label>默认思考深度 (Thinking)</label>
-              <select v-model="createForm.thinking_default" class="select">
-                <option value="off">off（极速直出）</option>
-                <option value="low">low（轻量推理）</option>
-                <option value="medium">medium（均衡推荐）</option>
-                <option value="high">high（深度规划）</option>
-              </select>
-            </div>
           </div>
 
           <div class="form-row-2">
@@ -465,16 +455,6 @@
               <select v-model="editForm.model" class="select" :disabled="!detail.agent.canManage">
                 <option value="">跟随平台默认模型</option>
                 <option v-for="m in detailModels" :key="m.model" :value="m.model">{{ m.displayName }}</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>默认思考深度</label>
-              <select v-model="editForm.thinking_default" class="select" :disabled="!detail.agent.canManage">
-                <option value="off">off</option>
-                <option value="minimal">minimal</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
               </select>
             </div>
           </div>
@@ -674,7 +654,6 @@ const createForm = ref({
   id: '',
   name: '',
   model: '',
-  thinking_default: 'medium',
   category: '通用助手',
   description: '',
   tagsText: '',
@@ -691,7 +670,6 @@ const detailTab = ref<'basic' | 'persona' | 'access'>('basic');
 const editForm = ref({
   name: '',
   model: '',
-  thinking_default: 'medium',
   category: '',
   description: '',
   tagsText: '',
@@ -758,7 +736,6 @@ async function openCreateModal() {
     id: '',
     name: '',
     model: defaultModel.value || '',
-    thinking_default: 'medium',
     category: '通用助手',
     description: '',
     tagsText: '',
@@ -780,7 +757,6 @@ function applyTemplate(tpl: any) {
   createForm.value.tagsText = (tpl.tags || []).join(', ');
   createForm.value.avatar_icon = tpl.avatarIcon || 'bot';
   createForm.value.avatar_color = tpl.avatarColor || 'indigo';
-  createForm.value.thinking_default = tpl.thinkingDefault || 'medium';
   createForm.value.soul_content = tpl.soulTemplate || '';
   createForm.value.agents_md_content = tpl.agentsTemplate || '';
 }
@@ -796,7 +772,6 @@ async function submitCreate() {
       id: createForm.value.id.trim() || undefined,
       name: createForm.value.name.trim(),
       model: createForm.value.model,
-      thinking_default: createForm.value.thinking_default,
       category: createForm.value.category.trim(),
       description: createForm.value.description.trim(),
       tags: createForm.value.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
@@ -831,7 +806,6 @@ async function openDetailModal(agentId: string) {
     editForm.value = {
       name: ag.name || '',
       model: ag.model || '',
-      thinking_default: ag.thinkingDefault || 'medium',
       category: ag.category || '',
       description: ag.description || '',
       tagsText: (ag.tags || []).join(', '),
@@ -854,7 +828,6 @@ async function saveDetail() {
     const res = await api.updateManagedAgent(detail.value.agent.id, {
       name: editForm.value.name.trim(),
       model: editForm.value.model,
-      thinking_default: editForm.value.thinking_default,
       category: editForm.value.category.trim(),
       description: editForm.value.description.trim(),
       tags: editForm.value.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),

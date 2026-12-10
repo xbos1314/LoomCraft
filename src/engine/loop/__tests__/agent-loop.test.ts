@@ -451,7 +451,8 @@ describe('AgentLoop (turn/step state machine)', () => {
     );
 
     expect(router.calls).toBe(2);
-    expect(seenThinkingLevels).toEqual(['medium', 'off']);
+    // Nothing configured → the `low` fallback; the recovery retry still runs at `off`.
+    expect(seenThinkingLevels).toEqual(['low', 'off']);
     expect(seenNudge).toEqual([false, true]);
     expect(result.status).toBe('completed');
     expect(delivered[0]?.text).toBe('已直接完成修改');
@@ -797,11 +798,11 @@ describe('LoomAgentEngine turn delegation', () => {
     expect(engine.isBusy('acc_engine', 'agent_engine')).toBe(false);
 
     const pref = await engine.getSessionPreference('acc_engine', 'agent_engine');
+    expect(pref).toEqual({ model: '' });
     await engine.setSessionPreference('acc_engine', 'agent_engine', { model: 'x/y' });
     expect(await engine.getSessionPreference('acc_engine', 'agent_engine')).toMatchObject({ model: 'x/y' });
     await engine.setSessionPreference('acc_engine', 'agent_engine', { model: '__default__' });
     expect((await engine.getSessionPreference('acc_engine', 'agent_engine')).model).toBe('');
-    expect(pref.thinkingLevel).toBe('medium');
   });
 
   it('aborts through abortTurn()', async () => {
@@ -1074,5 +1075,38 @@ describe('AgentLoop auto context compaction', () => {
     expect(usageEvents[0].contextWindow).toBe(32000);
     const events = await store.readSessionEvents(accountId, agentId, result.sessionId!);
     expect(events.some((event) => event.type === 'compaction_checkpoint')).toBe(false);
+  });
+
+  it('resolves thinking depth from the model, then the platform default, then low', async () => {
+    await platformDB.upsertModelProvider({
+      id: 'prov',
+      label: 'Prov',
+      protocol: 'openai-completions',
+      baseUrl: 'https://prov.invalid',
+    });
+    await platformDB.upsertModelEntry({ providerId: 'prov', modelId: 'm-low', reasoning: true, thinkingDefault: 'low' });
+    await platformDB.setPlatformSetting('model.default_primary', 'prov/m-low');
+    await platformDB.setPlatformSetting('model.thinking_default', 'medium');
+
+    const seen: Array<string | undefined> = [];
+    const router = scriptedRouter(async function* ({ thinkingLevel }) {
+      seen.push(thinkingLevel);
+      for (const event of textReply('好')) yield event;
+    });
+    const loop = makeCtxLoop(router, async () => '不应被调用');
+
+    // The model's own default wins over the platform default.
+    await loop.runTurn({ accountId, agentId, text: '第一轮', source: 'chat' });
+    expect(seen.at(-1)).toBe('low');
+
+    // Model says nothing → platform default.
+    await platformDB.upsertModelEntry({ providerId: 'prov', modelId: 'm-low', thinkingDefault: '' });
+    await loop.runTurn({ accountId, agentId, text: '第二轮', source: 'chat' });
+    expect(seen.at(-1)).toBe('medium');
+
+    // Nothing configured anywhere → `low`, the most widely accepted level.
+    await platformDB.setPlatformSetting('model.thinking_default', '');
+    await loop.runTurn({ accountId, agentId, text: '第三轮', source: 'chat' });
+    expect(seen.at(-1)).toBe('low');
   });
 });

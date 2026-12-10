@@ -7,7 +7,7 @@ import type {
   ResolvedProviderConfig,
   ThinkingLevel,
 } from './types.js';
-import { normalizeThinkingLevel } from './types.js';
+import { isThinkingLevel, normalizeThinkingLevel } from './types.js';
 
 /**
  * Self-hosted model registry: providers, entries and defaults, all backed by
@@ -17,6 +17,15 @@ import { normalizeThinkingLevel } from './types.js';
 export const SETTING_DEFAULT_PRIMARY = 'model.default_primary';
 export const SETTING_DEFAULT_FALLBACKS = 'model.default_fallbacks';
 export const SETTING_THINKING_DEFAULT = 'model.thinking_default';
+
+/**
+ * Last-resort thinking level.
+ *
+ * `low` rather than `medium`: several providers accept `low` but not `medium`,
+ * so the fallback has to be the value with the widest support. It is only ever
+ * used when neither the model nor the platform setting names a level.
+ */
+export const FALLBACK_THINKING_LEVEL: ThinkingLevel = 'low';
 
 export interface ModelDefaults {
   primary: string;
@@ -66,6 +75,7 @@ export function toResolvedModel(record: platformDB.ModelEntryRecord): ResolvedMo
     modelId: record.modelId,
     name: record.name || record.modelId,
     reasoning: record.reasoning,
+    thinkingDefault: isThinkingLevel(record.thinkingDefault) ? record.thinkingDefault : undefined,
     inputModalities: record.inputModalities,
     contextWindow: record.contextWindow || 128000,
     maxTokens: record.maxTokens || 8192,
@@ -98,7 +108,7 @@ export async function getModelDefaults(): Promise<ModelDefaults> {
   const [primary, fallbacks, thinking] = await Promise.all([
     platformDB.getPlatformSetting<string>(SETTING_DEFAULT_PRIMARY, ''),
     platformDB.getPlatformSetting<string[]>(SETTING_DEFAULT_FALLBACKS, []),
-    platformDB.getPlatformSetting<string>(SETTING_THINKING_DEFAULT, 'medium'),
+    platformDB.getPlatformSetting<string>(SETTING_THINKING_DEFAULT, FALLBACK_THINKING_LEVEL),
   ]);
   return {
     primary: String(primary || ''),
@@ -233,6 +243,35 @@ export async function resolveContextWindow(params: {
   }
 }
 
+/**
+ * Thinking level a turn should run at.
+ *
+ * Precedence is deliberately two levels deep: the model's own default (set in
+ * 「模型管理」 per model) and, when the model carries none, the platform default.
+ * There is no session or agent override — thinking depth is a property of the
+ * model's capability, not of a chat or a role, and a third layer only makes the
+ * outcome impossible to explain. Never throws: a registry miss must not turn a
+ * chat message into an error.
+ */
+export async function resolveThinkingLevel(params: {
+  accountId?: string;
+  agentId?: string;
+  override?: string;
+}): Promise<ThinkingLevel> {
+  try {
+    const primary = await resolvePrimaryModelId(params);
+    const target = await resolveModelTarget(primary);
+    const modelDefault = target?.model.thinkingDefault;
+    // Non-reasoning models carry no default; they fall through to the platform
+    // setting, which the adapter ignores because `model.reasoning` is false.
+    if (modelDefault && isThinkingLevel(modelDefault)) return modelDefault;
+    const defaults = await getModelDefaults();
+    return defaults.thinkingDefault;
+  } catch {
+    return FALLBACK_THINKING_LEVEL;
+  }
+}
+
 export async function listAgentModelOptions(agentId?: string): Promise<AgentModelOption[]> {
   const [entries, defaults, agentRecord] = await Promise.all([
     listEnabledModels(),
@@ -251,7 +290,11 @@ export async function listAgentModelOptions(agentId?: string): Promise<AgentMode
     is_default: entry.fullId === defaultId,
     reasoning: entry.reasoning,
     supported_thinking_levels: entry.reasoning ? thinkingLevels : ['off'],
-    default_thinking_level: entry.reasoning ? 'high' : 'off',
+    // Mirrors `resolveThinkingLevel`: the model's own default, otherwise the
+    // platform default. Non-reasoning models can only ever run at `off`.
+    default_thinking_level: entry.reasoning
+      ? (isThinkingLevel(entry.thinkingDefault) ? entry.thinkingDefault : defaults.thinkingDefault)
+      : 'off',
   }));
 }
 

@@ -231,13 +231,13 @@ export class LoomAgentEngine implements AgentEngine {
 
   async getSessionPreference(accountId: string, agentId: string): Promise<AgentSessionPreference> {
     const pref = await this.sessionStore.getPreference(accountId, agentId);
-    return { model: pref.model, thinkingLevel: pref.thinkingLevel };
+    return { model: pref.model };
   }
 
   async setSessionPreference(
     accountId: string,
     agentId: string,
-    pref: { model?: string; thinkingLevel?: string },
+    pref: { model?: string },
   ): Promise<void> {
     await this.sessionStore.setPreference(accountId, agentId, pref);
   }
@@ -255,7 +255,6 @@ export class LoomAgentEngine implements AgentEngine {
       name: agentId,
       workspaceDir: this.workspaceDir(agentId),
       modelRef: '',
-      thinkingDefault: 'medium',
       maxSteps: this.maxSteps,
     });
     await this.ensureWorkspace(created.workspaceDir || this.workspaceDir(agentId));

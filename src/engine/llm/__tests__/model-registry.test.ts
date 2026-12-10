@@ -14,6 +14,7 @@ import {
   setModelDefaults,
   getProvider,
   resolveApiKey,
+  resolveThinkingLevel,
 } from '../model-registry.js';
 
 describe('model-registry (platform.db backed)', () => {
@@ -205,5 +206,44 @@ describe('model-registry (platform.db backed)', () => {
     });
     const reloaded = await getModelDefaults();
     expect(reloaded).toEqual(updated);
+  });
+
+  it('surfaces a per-model thinking default, falling back to the platform default', async () => {
+    // Unset on the model → the platform default ('high', set above). Non-reasoning
+    // models stay 'off' because that is the only level they can run.
+    let options = await listAgentModelOptions();
+    expect(options.find((o) => o.model === 'deepseek/deepseek-v4-flash')?.default_thinking_level).toBe('high');
+    expect(await resolveModelTarget('deepseek/deepseek-v4-flash')).toMatchObject({
+      model: { thinkingDefault: undefined },
+    });
+
+    await platformDB.upsertModelEntry({ providerId: 'deepseek', modelId: 'deepseek-v4-flash', thinkingDefault: 'low' });
+    options = await listAgentModelOptions();
+    expect(options.find((o) => o.model === 'deepseek/deepseek-v4-flash')?.default_thinking_level).toBe('low');
+    expect((await resolveModelTarget('deepseek/deepseek-v4-flash'))?.model.thinkingDefault).toBe('low');
+
+    // Junk in the column is ignored rather than forwarded to the provider.
+    await platformDB.upsertModelEntry({ providerId: 'minimax', modelId: 'MiniMax-M4', thinkingDefault: 'TURBO' });
+    expect((await resolveModelTarget('minimax/MiniMax-M4'))?.model.thinkingDefault).toBeUndefined();
+    options = await listAgentModelOptions();
+    expect(options.find((o) => o.model === 'minimax/MiniMax-M4')?.default_thinking_level).toBe('high');
+  });
+
+  it('resolves a turn thinking level as model default → platform default → low', async () => {
+    // Model default wins.
+    await platformDB.upsertModelEntry({ providerId: 'deepseek', modelId: 'deepseek-v4-flash', thinkingDefault: 'xhigh' });
+    expect(await resolveThinkingLevel({ override: 'deepseek/deepseek-v4-flash' })).toBe('xhigh');
+
+    // No model default → platform setting.
+    await platformDB.upsertModelEntry({ providerId: 'deepseek', modelId: 'deepseek-v4-flash', thinkingDefault: '' });
+    await platformDB.setPlatformSetting('model.thinking_default', 'medium');
+    expect(await resolveThinkingLevel({ override: 'deepseek/deepseek-v4-flash' })).toBe('medium');
+
+    // Nothing configured → `low`, the widest-support fallback.
+    await platformDB.setPlatformSetting('model.thinking_default', '');
+    expect(await resolveThinkingLevel({ override: 'deepseek/deepseek-v4-flash' })).toBe('low');
+
+    // Unknown model: the registry must degrade, never throw.
+    expect(await resolveThinkingLevel({ override: 'nope/nothing' })).toBe('low');
   });
 });

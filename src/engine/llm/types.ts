@@ -51,6 +51,12 @@ export interface ResolvedModelConfig {
   modelId: string;
   name: string;
   reasoning: boolean;
+  /**
+   * Thinking level configured on the model itself (`model_entries.thinking_default`).
+   * Undefined means "no model-level preference" — the caller then falls back to the
+   * session/platform default.
+   */
+  thinkingDefault?: ThinkingLevel;
   inputModalities: string[];
   contextWindow: number;
   maxTokens: number;
@@ -127,7 +133,10 @@ export const THINKING_LEVELS: ThinkingLevel[] = [
 
 export function normalizeThinkingLevel(value: unknown): ThinkingLevel {
   const raw = String(value || '').trim().toLowerCase();
-  return (THINKING_LEVELS as string[]).includes(raw) ? (raw as ThinkingLevel) : 'medium';
+  // `low` is the fallback rather than `medium`: it is the level the widest set
+  // of providers accepts, so an unrecognised setting degrades to something that
+  // still works instead of to a value some models reject.
+  return (THINKING_LEVELS as string[]).includes(raw) ? (raw as ThinkingLevel) : 'low';
 }
 
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {

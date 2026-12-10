@@ -10,7 +10,6 @@ import { parseEventLine, serializeEvent } from './events.js';
 export interface SessionMeta {
   activeSessionId: string;
   modelOverride: string;
-  thinkingLevel: string;
   createdAt: number;
   updatedAt: number;
   totalInputTokens: number;
@@ -19,7 +18,6 @@ export interface SessionMeta {
 
 export interface SessionPreference {
   model: string;
-  thinkingLevel: string;
 }
 
 const SESSION_FILE_SUFFIX = '.v1.jsonl';
@@ -37,7 +35,6 @@ function defaultMeta(): SessionMeta {
   return {
     activeSessionId: newSessionId(),
     modelOverride: '',
-    thinkingLevel: 'medium',
     createdAt: now,
     updatedAt: now,
     totalInputTokens: 0,
@@ -82,7 +79,8 @@ export class SessionStore {
       return {
         activeSessionId: String(parsed.activeSessionId),
         modelOverride: String(parsed.modelOverride || ''),
-        thinkingLevel: String(parsed.thinkingLevel || 'medium'),
+        // Older meta files may still carry `thinkingLevel` / `prefVersion`;
+        // thinking depth is configuration-only now, so they are ignored.
         createdAt: Number(parsed.createdAt || now),
         updatedAt: Number(parsed.updatedAt || now),
         totalInputTokens: Number(parsed.totalInputTokens || 0),
@@ -306,13 +304,13 @@ export class SessionStore {
 
   async getPreference(accountId: string, agentId: string): Promise<SessionPreference> {
     const meta = await this.readMeta(accountId, agentId);
-    return { model: meta.modelOverride, thinkingLevel: meta.thinkingLevel };
+    return { model: meta.modelOverride };
   }
 
   async setPreference(
     accountId: string,
     agentId: string,
-    pref: { model?: string; thinkingLevel?: string },
+    pref: { model?: string },
   ): Promise<void> {
     const meta = await this.readMeta(accountId, agentId);
     if (pref.model !== undefined) {
@@ -320,9 +318,6 @@ export class SessionStore {
       // `__default__` explicitly clears the override (fixes "switch back to default
       // still uses the old model" regression).
       meta.modelOverride = next === '__default__' ? '' : next;
-    }
-    if (pref.thinkingLevel !== undefined && String(pref.thinkingLevel).trim()) {
-      meta.thinkingLevel = String(pref.thinkingLevel).trim().toLowerCase();
     }
     meta.updatedAt = Date.now();
     await this.writeMeta(accountId, agentId, meta);

@@ -90,6 +90,7 @@
               {{ lv }} — {{ thinkingLabel(lv) }}
             </option>
           </select>
+          <div class="field-hint">模型自己没设思考强度时用它；默认 low，兼容性最好。</div>
         </div>
 
         <div class="field">
@@ -248,6 +249,14 @@
                   <span v-if="m.input?.includes('image')" class="badge badge-cyan">
                     <SvgIcon name="eye" :size="10" />
                     <span>视觉多模态</span>
+                  </span>
+                  <span
+                    v-if="m.reasoning && m.thinkingDefault"
+                    class="badge badge-purple"
+                    :title="`该模型默认思考强度：${thinkingLabel(m.thinkingDefault)}`"
+                  >
+                    <SvgIcon name="sparkles" :size="10" />
+                    <span>{{ thinkingShort(m.thinkingDefault) }}</span>
                   </span>
                   <span v-if="!m.reasoning && !m.input?.includes('image')" class="badge">标准文本</span>
                 </div>
@@ -499,6 +508,23 @@
           </div>
 
           <div class="field">
+            <label>默认思考强度</label>
+            <select v-model="modelForm.thinkingDefault" class="select" :disabled="!modelForm.reasoning">
+              <option value="">跟随平台默认（不指定）</option>
+              <option v-for="lv in thinkingLevels" :key="lv" :value="lv">
+                {{ lv }} — {{ thinkingLabel(lv) }}
+              </option>
+            </select>
+            <div class="field-hint">
+              {{
+                modelForm.reasoning
+                  ? '该模型每次对话都按这个档位思考；未指定时取平台默认。会话中不可临时改档。'
+                  : '非推理模型只能以 off 运行，此处无需设置。'
+              }}
+            </div>
+          </div>
+
+          <div class="field">
             <label>Token 计费参考（可选，单位：每百万 Token）</label>
             <div class="cost-grid">
               <input v-model="modelForm.costInput" class="input" type="number" step="0.01" min="0" placeholder="输入价格" />
@@ -546,7 +572,7 @@ const keyword = ref('');
 const defaultsForm = ref({
   primary: '',
   fallbacks: [] as string[],
-  thinkingDefault: 'medium',
+  thinkingDefault: 'low',
   mode: 'merge',
 });
 
@@ -579,6 +605,7 @@ const modelForm = ref({
   alias: '',
   enabled: true,
   reasoning: true,
+  thinkingDefault: '',
   supportsImage: false,
   contextWindow: 128000,
   maxTokens: 16384,
@@ -631,7 +658,7 @@ function applyOverview(data: any) {
   defaultsForm.value = {
     primary: data.defaults?.primary || '',
     fallbacks: [...(data.defaults?.fallbacks || [])],
-    thinkingDefault: data.defaults?.thinkingDefault || 'medium',
+    thinkingDefault: data.defaults?.thinkingDefault || 'low',
     mode: data.mode || 'merge',
   };
 }
@@ -664,6 +691,20 @@ function thinkingLabel(level: string) {
     adaptive: '自适应思考',
   };
   return map[level] || level;
+}
+
+/** Compact form used in the capability chip (the full label lives in the tooltip). */
+function thinkingShort(level: string) {
+  const map: Record<string, string> = {
+    off: '思考关闭',
+    minimal: '极简',
+    low: '轻量思考',
+    medium: '均衡思考',
+    high: '深度思考',
+    xhigh: '极致思考',
+    adaptive: '自适应',
+  };
+  return map[level] || thinkingLabel(level);
 }
 
 function formatTokens(n: number) {
@@ -830,6 +871,7 @@ function openCreateModel(prov: any, presetModelId = '') {
     alias: presetModelId,
     enabled: true,
     reasoning: true,
+    thinkingDefault: '',
     supportsImage: false,
     contextWindow: 128000,
     maxTokens: 16384,
@@ -850,6 +892,7 @@ function openEditModel(prov: any, m: any) {
     alias: m.alias || '',
     enabled: Boolean(m.enabled),
     reasoning: Boolean(m.reasoning),
+    thinkingDefault: m.thinkingDefault || '',
     supportsImage: Array.isArray(m.input) && m.input.includes('image'),
     contextWindow: Number(m.contextWindow || 128000),
     maxTokens: Number(m.maxTokens || 16384),
@@ -885,6 +928,7 @@ async function submitModel() {
     alias: modelForm.value.alias.trim(),
     enabled: modelForm.value.enabled,
     reasoning: modelForm.value.reasoning,
+    thinkingDefault: modelForm.value.reasoning ? modelForm.value.thinkingDefault || '' : '',
     input: modelForm.value.supportsImage ? ['text', 'image'] : ['text'],
     contextWindow: Number(modelForm.value.contextWindow) || 128000,
     maxTokens: Number(modelForm.value.maxTokens) || 16384,

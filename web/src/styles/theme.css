@@ -169,11 +169,13 @@ body {
 .badge-green { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.36); color: #6ee7b7; }
 .badge-amber { background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.36); color: #fcd34d; }
 .badge-rose { background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.36); color: #fda4af; }
+.badge-purple { background: rgba(168, 85, 247, 0.15); border-color: rgba(168, 85, 247, 0.36); color: #d8b4fe; }
 [data-theme='light'] .badge-indigo { color: #4f46e5; }
 [data-theme='light'] .badge-cyan { color: #0891b2; }
 [data-theme='light'] .badge-green { color: #059669; }
 [data-theme='light'] .badge-amber { color: #b45309; }
 [data-theme='light'] .badge-rose { color: #e11d48; }
+[data-theme='light'] .badge-purple { color: #7e22ce; }
 
 /* Icon Boxes */
 .icon-box {
@@ -266,6 +268,7 @@ table.data-table tr:hover td { background: var(--bg-hover); }
 .form-grid { display: grid; gap: 14px; }
 .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .field label { display: block; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
+.field-hint { margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: var(--text-muted); }
 
 /* Tabs */
 .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 10px; margin-bottom: 16px; flex-wrap: wrap; }

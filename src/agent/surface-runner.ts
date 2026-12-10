@@ -4,7 +4,7 @@ import { deliverOutboundMessage } from './outbound-delivery.js';
 import { createTraceBroadcaster } from './trace-broadcaster.js';
 import { sendToClientByAccountId } from '../websocket/server.js';
 import { resolveSession } from '../session/session-service.js';
-import type { DeliveredMessage, ThinkingLevel, TurnInput, TurnResult } from '../engine/types.js';
+import type { DeliveredMessage, TurnInput, TurnResult } from '../engine/types.js';
 import { logger } from '../util/logger.js';
 
 /**
@@ -25,7 +25,6 @@ export interface SurfaceTurnOptions {
   text: string;
   source: TurnInput['source'];
   model?: string;
-  thinkingLevel?: string;
   media?: TurnInput['media'];
   /** Custom delivery (attachments, document cards…). Defaults to a plain text message. */
   deliver?: (msg: DeliveredMessage) => Promise<void>;
@@ -85,7 +84,6 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
       source,
       media: options.media,
       modelOverride: options.model,
-      thinkingLevelOverride: options.thinkingLevel as ThinkingLevel | undefined,
       onActivity: (evt) => {
         publishAgentActivity(accountId, agentId, evt.status, { toolName: evt.toolName, sessionId });
       },

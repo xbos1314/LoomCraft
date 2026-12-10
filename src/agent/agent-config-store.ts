@@ -4,7 +4,6 @@ import * as platformDB from '../db/platform.js';
 import {
   SETTING_DEFAULT_FALLBACKS,
   SETTING_DEFAULT_PRIMARY,
-  SETTING_THINKING_DEFAULT,
 } from '../engine/llm/model-registry.js';
 import { resolveLoomCraftDataDir } from '../config/env.js';
 import { logger } from '../util/logger.js';
@@ -23,7 +22,6 @@ export interface AgentConfigEntry {
   name?: string;
   workspace?: string;
   model?: string | { primary?: string };
-  thinkingDefault?: string;
   maxSteps?: number;
   allowWebSearch?: boolean;
   default?: boolean;
@@ -35,7 +33,6 @@ export interface AgentConfigEntryWithoutId extends Omit<AgentConfigEntry, 'id'> 
 export interface AgentConfigDefaults {
   model?: string | { primary?: string };
   models?: Record<string, { alias?: string } | undefined>;
-  thinkingDefault?: string;
 }
 
 export interface AgentHostConfig {
@@ -83,7 +80,6 @@ function toEntry(record: platformDB.ManagedAgentRecord): AgentConfigEntry {
     name: record.name,
     workspace: record.workspaceDir,
     model: record.modelRef || undefined,
-    thinkingDefault: record.thinkingDefault,
     maxSteps: record.maxSteps,
     allowWebSearch: record.allowWebSearch,
     enabled: record.isEnabled,
@@ -92,11 +88,10 @@ function toEntry(record: platformDB.ManagedAgentRecord): AgentConfigEntry {
 
 /** Hydrate the in-memory roster from `platform.db` (idempotent, safe to call repeatedly). */
 export async function initAgentConfigStore(): Promise<AgentHostConfig> {
-  const [agents, primary, fallbacks, thinkingDefault] = await Promise.all([
+  const [agents, primary, fallbacks] = await Promise.all([
     platformDB.listManagedAgents(),
     platformDB.getPlatformSetting<string>(SETTING_DEFAULT_PRIMARY, ''),
     platformDB.getPlatformSetting<string[]>(SETTING_DEFAULT_FALLBACKS, []),
-    platformDB.getPlatformSetting<string>(SETTING_THINKING_DEFAULT, 'medium'),
   ]);
 
   const entries: Record<string, AgentConfigEntryWithoutId> = {};
@@ -114,7 +109,6 @@ export async function initAgentConfigStore(): Promise<AgentHostConfig> {
       defaults: {
         model: String(primary || '') || undefined,
         models,
-        thinkingDefault: String(thinkingDefault || 'medium'),
       },
     },
   };
@@ -185,7 +179,6 @@ export async function saveAgentConfig(
       name: String(entry.name || entry.id),
       workspaceDir: resolveWorkspaceDir(entry),
       modelRef,
-      thinkingDefault: String(entry.thinkingDefault || 'medium'),
       maxSteps: Number.isFinite(Number(entry.maxSteps)) ? Number(entry.maxSteps) : 40,
       allowWebSearch: Boolean(entry.allowWebSearch),
       isEnabled: entry.enabled === false ? false : true,

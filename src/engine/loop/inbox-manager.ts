@@ -53,7 +53,6 @@ export interface EnqueueTurnPayload {
   media?: TurnMedia[];
   attachments?: SteerAttachmentMeta[];
   model?: string;
-  thinkingLevel?: string;
   /** Called once the item is popped from the queue and ready to run. */
   run: (item: QueuedTurnSummary) => Promise<void>;
 }
@@ -67,7 +66,6 @@ interface InternalQueuedJob {
   media?: TurnMedia[];
   attachments?: SteerAttachmentMeta[];
   model?: string;
-  thinkingLevel?: string;
   enqueuedAt: number;
   run: (item: QueuedTurnSummary) => Promise<void>;
 }
@@ -261,7 +259,6 @@ export class InboxManager {
       media: payload.media,
       attachments: payload.attachments,
       model: payload.model,
-      thinkingLevel: payload.thinkingLevel,
       enqueuedAt: Date.now(),
       run: payload.run,
     };

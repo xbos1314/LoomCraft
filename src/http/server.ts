@@ -590,8 +590,10 @@ async function handleAgentModels(res: http.ServerResponse, _req: http.IncomingMe
     // Session preference now comes from the engine's own session store.
     const pref = agentId
       ? await getAgentEngine().getSessionPreference(authCtx.accountId, agentId)
-      : { model: '', thinkingLevel: '' };
-    const selection = { model: pref.model, thinking_level: pref.thinkingLevel };
+      : { model: '' };
+    // Thinking depth is not a selection: it comes from the model (or platform)
+    // configuration, so the client is told only which model is active.
+    const selection = { model: pref.model };
     const profile = await getUserAuthProfile(authCtx.accountId);
     const allModels = await listAgentModelOptions(agentId || undefined);
     const models = filterAllowedModelsForProfile(profile, allModels);

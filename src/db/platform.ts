@@ -431,6 +431,7 @@ async function initDb(): Promise<SqlJsDatabase> {
       name TEXT NOT NULL,
       alias TEXT NOT NULL DEFAULT '',
       reasoning INTEGER NOT NULL DEFAULT 0,
+      thinking_default TEXT NOT NULL DEFAULT '',
       input_modalities_json TEXT NOT NULL DEFAULT '["text"]',
       context_window INTEGER NOT NULL DEFAULT 128000,
       max_tokens INTEGER NOT NULL DEFAULT 8192,
@@ -444,6 +445,15 @@ async function initDb(): Promise<SqlJsDatabase> {
       updated_at INTEGER NOT NULL
     )
   `);
+
+  // Safe schema migration: model-level thinking default ('' = 跟随平台/会话).
+  const entryColsRes = db.exec(`PRAGMA table_info(model_entries)`);
+  const entryColNames = new Set(
+    (entryColsRes[0]?.values || []).map((row) => String(row[1] || '')),
+  );
+  if (!entryColNames.has('thinking_default')) {
+    db.run(`ALTER TABLE model_entries ADD COLUMN thinking_default TEXT NOT NULL DEFAULT ''`);
+  }
 
   db.run(`
     CREATE TABLE IF NOT EXISTS platform_settings (
@@ -2022,6 +2032,8 @@ export interface ModelEntryRecord {
   name: string;
   alias: string;
   reasoning: boolean;
+  /** Model-level default thinking level; '' means "inherit" (session/platform). */
+  thinkingDefault: string;
   inputModalities: string[];
   contextWindow: number;
   maxTokens: number;
@@ -2077,6 +2089,7 @@ function rowToModelEntry(columns: readonly string[], row: readonly unknown[]): M
     name: String(map.name ?? ''),
     alias: String(map.alias ?? ''),
     reasoning: Number(map.reasoning ?? 0) !== 0,
+    thinkingDefault: String(map.thinking_default ?? ''),
     inputModalities: safeJsonArray(map.input_modalities_json),
     contextWindow: Number(map.context_window ?? 128000),
     maxTokens: Number(map.max_tokens ?? 8192),
@@ -2224,6 +2237,7 @@ export async function upsertModelEntry(input: {
   name?: string;
   alias?: string;
   reasoning?: boolean;
+  thinkingDefault?: string;
   inputModalities?: string[];
   contextWindow?: number;
   maxTokens?: number;
@@ -2248,6 +2262,8 @@ export async function upsertModelEntry(input: {
       name: input.name !== undefined ? input.name : (existing?.name ?? input.modelId),
       alias: input.alias !== undefined ? input.alias : (existing?.alias ?? ''),
       reasoning: input.reasoning !== undefined ? input.reasoning : (existing?.reasoning ?? false),
+      thinkingDefault:
+        input.thinkingDefault !== undefined ? input.thinkingDefault : (existing?.thinkingDefault ?? ''),
       inputModalities: input.inputModalities !== undefined ? input.inputModalities : (existing?.inputModalities ?? ['text']),
       contextWindow: input.contextWindow !== undefined ? input.contextWindow : (existing?.contextWindow ?? 128000),
       maxTokens: input.maxTokens !== undefined ? input.maxTokens : (existing?.maxTokens ?? 8192),
@@ -2262,15 +2278,16 @@ export async function upsertModelEntry(input: {
     };
     database.run(
       `INSERT INTO model_entries (
-        full_id, provider_id, model_id, name, alias, reasoning,
+        full_id, provider_id, model_id, name, alias, reasoning, thinking_default,
         input_modalities_json, context_window, max_tokens,
         cost_input, cost_output, cost_cache_read, cost_cache_write,
         enabled, sort_order, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(full_id) DO UPDATE SET
         name = excluded.name,
         alias = excluded.alias,
         reasoning = excluded.reasoning,
+        thinking_default = excluded.thinking_default,
         input_modalities_json = excluded.input_modalities_json,
         context_window = excluded.context_window,
         max_tokens = excluded.max_tokens,
@@ -2288,6 +2305,7 @@ export async function upsertModelEntry(input: {
         next.name,
         next.alias,
         next.reasoning ? 1 : 0,
+        next.thinkingDefault,
         JSON.stringify(next.inputModalities),
         next.contextWindow,
         next.maxTokens,
@@ -2391,7 +2409,11 @@ export async function upsertManagedAgent(input: {
       name: input.name !== undefined ? input.name : (existing?.name ?? input.id),
       workspaceDir: input.workspaceDir || existing?.workspaceDir || '',
       modelRef: input.modelRef !== undefined ? input.modelRef : (existing?.modelRef ?? ''),
-      thinkingDefault: input.thinkingDefault ?? existing?.thinkingDefault ?? 'medium',
+      // Deprecated: thinking depth now comes from `model_entries.thinking_default`
+      // then the platform setting. The column is kept (dropping it would force a
+      // table rebuild) and always written empty so it cannot be mistaken for a
+      // live control again.
+      thinkingDefault: input.thinkingDefault ?? '',
       maxSteps: input.maxSteps ?? existing?.maxSteps ?? 40,
       allowWebSearch: input.allowWebSearch !== undefined ? input.allowWebSearch : (existing?.allowWebSearch ?? false),
       isEnabled: input.isEnabled !== undefined ? input.isEnabled : (existing?.isEnabled ?? true),

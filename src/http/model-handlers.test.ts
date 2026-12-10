@@ -285,4 +285,60 @@ describe('model-handlers (platform.db backed)', () => {
     expect(payload.stats.providerCount).toBe(0);
     expect(payload.stats.modelCount).toBe(0);
   });
+
+  it('round-trips the per-model thinking default through create / update / overview', async () => {
+    const resCreate = createMockRes();
+    await handleModelItemCreate(
+      resCreate,
+      createMockReq({
+        id: 'MiniMax-M3-turbo',
+        name: 'MiniMax M3 Turbo',
+        reasoning: true,
+        thinkingDefault: 'minimal',
+      }),
+      parsed('/api/models/providers/minimax/models'),
+      adminCtx,
+    );
+    expect(resCreate.status).toBe(201);
+    const created = resCreate
+      .json()
+      .data.providers[0].models.find((m: any) => m.id === 'MiniMax-M3-turbo');
+    expect(created.thinkingDefault).toBe('minimal');
+    expect((await platformDB.getModelEntry('minimax/MiniMax-M3-turbo'))?.thinkingDefault).toBe('minimal');
+
+    // 'auto' / empty / null all mean "inherit" and must clear the value.
+    for (const clearing of ['auto', '', null]) {
+      const resClear = createMockRes();
+      await handleModelItemUpdate(
+        resClear,
+        createMockReq({ thinkingDefault: clearing }),
+        parsed('/api/models/providers/minimax/models/MiniMax-M3-turbo'),
+        adminCtx,
+      );
+      expect(resClear.status).toBe(200);
+      expect((await platformDB.getModelEntry('minimax/MiniMax-M3-turbo'))?.thinkingDefault).toBe('');
+    }
+
+    // Unknown values are dropped instead of being persisted for the provider.
+    const resJunk = createMockRes();
+    await handleModelItemUpdate(
+      resJunk,
+      createMockReq({ thinkingDefault: 'ultra' }),
+      parsed('/api/models/providers/minimax/models/MiniMax-M3-turbo'),
+      adminCtx,
+    );
+    expect(resJunk.status).toBe(200);
+    expect((await platformDB.getModelEntry('minimax/MiniMax-M3-turbo'))?.thinkingDefault).toBe('');
+
+    // A non-reasoning model can only run at `off`, so the field stays empty.
+    const resPlain = createMockRes();
+    await handleModelItemCreate(
+      resPlain,
+      createMockReq({ id: 'plain-text', name: 'Plain', reasoning: false, thinkingDefault: 'high' }),
+      parsed('/api/models/providers/minimax/models'),
+      adminCtx,
+    );
+    expect(resPlain.status).toBe(201);
+    expect((await platformDB.getModelEntry('minimax/plain-text'))?.thinkingDefault).toBe('');
+  });
 });

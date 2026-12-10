@@ -174,6 +174,9 @@ interface ModelEntryBody {
   name?: string;
   alias?: string;
   reasoning?: boolean;
+  /** Model-level default thinking level; '' / 'auto' / null clears it (inherit). */
+  thinkingDefault?: string | null;
+  thinking_default?: string | null;
   input?: string[];
   contextWindow?: number;
   context_window?: number;
@@ -193,6 +196,7 @@ interface NormalizedEntryInput {
   name: string;
   alias: string;
   reasoning: boolean;
+  thinkingDefault: string;
   inputModalities: string[];
   contextWindow: number;
   maxTokens: number;
@@ -203,6 +207,18 @@ interface NormalizedEntryInput {
   enabled: boolean;
 }
 
+function normalizeModelThinkingDefault(raw: unknown, current: string): string {
+  if (raw === undefined) return current;
+  if (raw === null) return '';
+  const value = String(raw).trim().toLowerCase();
+  // Empty / auto / inherit all mean "no model-level preference".
+  if (!value || value === 'auto' || value === 'inherit' || value === 'default') return '';
+  if ((THINKING_LEVELS as string[]).includes(value)) return value;
+  // Unknown values are dropped rather than 400'd: the console only ever sends
+  // values from the dropdown, and a stale client should not block a save.
+  return '';
+}
+
 function normalizeEntryInput(
   body: ModelEntryBody,
   existing?: platformDB.ModelEntryRecord | null,
@@ -210,6 +226,10 @@ function normalizeEntryInput(
   const modelId = String(body.id ?? existing?.modelId ?? '').trim();
   const name = String(body.name ?? existing?.name ?? modelId).trim() || modelId;
   const reasoning = body.reasoning !== undefined ? Boolean(body.reasoning) : (existing?.reasoning ?? true);
+  const thinkingDefault = normalizeModelThinkingDefault(
+    body.thinkingDefault !== undefined ? body.thinkingDefault : body.thinking_default,
+    existing?.thinkingDefault ?? '',
+  );
   const inputModalities =
     body.input !== undefined
       ? normalizeInputModalities(body.input)
@@ -235,6 +255,8 @@ function normalizeEntryInput(
     name,
     alias: String(body.alias ?? existing?.alias ?? '').trim(),
     reasoning,
+    // Non-reasoning models can only run at `off`, so a stored level would be a lie.
+    thinkingDefault: reasoning ? thinkingDefault : '',
     inputModalities,
     contextWindow,
     maxTokens,
@@ -304,6 +326,7 @@ export async function buildModelsOverviewPayload(): Promise<ModelsOverviewPayloa
           name: entry.name,
           alias: entry.alias,
           reasoning: entry.reasoning,
+          thinkingDefault: entry.thinkingDefault,
           input: entry.inputModalities,
           contextWindow: entry.contextWindow,
           maxTokens: entry.maxTokens,
@@ -398,7 +421,7 @@ export async function handleModelsUpdateDefaults(
     : current.fallbacks;
   const fallbacks = Array.from(new Set<string>(rawFallbacks));
 
-  const thinkingRaw = String(body.thinkingDefault ?? body.thinking_default ?? current.thinkingDefault ?? 'medium')
+  const thinkingRaw = String(body.thinkingDefault ?? body.thinking_default ?? current.thinkingDefault ?? 'low')
     .trim()
     .toLowerCase();
   const known = THINKING_LEVEL_OPTIONS as readonly string[];

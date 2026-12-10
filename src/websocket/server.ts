@@ -21,7 +21,7 @@ import { noteSessionActivity } from "../session/session-activity.js";
 import { agentActivityPublisher, publishAgentActivity, withAgentActivityReplyOptions } from "../agent/activity-publisher.js";
 import { deliverOutboundMessage } from "../agent/outbound-delivery.js";
 import { createTraceBroadcaster } from "../agent/trace-broadcaster.js";
-import type { DeliveredMessage, SteerMessage, ThinkingLevel, TurnMedia } from "../engine/types.js";
+import type { DeliveredMessage, SteerMessage, TurnMedia } from "../engine/types.js";
 
 interface WsServerOptions {
   server: http.Server;
@@ -287,7 +287,9 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
       const agentId = (msg.agent_id as string) || CHATCLAW_AGENT_ID;
       const requestId = (msg.request_id as string) || String(Date.now());
       const model = (msg.model as string) || "";
-      const thinkingLevel = (msg.thinking_level as string) || (msg.thinking_effort as string) || "";
+      // `thinking_level` / `thinking_effort` are intentionally ignored: the
+      // level comes from the model (or platform) configuration so that every
+      // turn of the same model reasons at the same depth.
       if (!(await canUserAccessAgentWithRbac(client.accountId, agentId))) {
         send(ws, { type: "error", error: "Agent not allowed", request_id: requestId });
         return;
@@ -485,7 +487,6 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           media: resolvedTurnMedia,
           attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
           model: effectiveModel,
-          thinkingLevel,
           run: async (item) => {
             const runText = item.text;
             const runDisplay = item.displayText || runText;
@@ -538,7 +539,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
                 item.requestId,
                 agentId,
                 mediaPayload,
-                { model: effectiveModel, thinkingLevel, sessionId },
+                { model: effectiveModel, sessionId },
               );
             } catch (err) {
               logger.error(`Failed to dispatch queued text: ${err}`);
@@ -607,7 +608,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           requestId,
           agentId,
           mediaPayload,
-          { model: effectiveModel, thinkingLevel, sessionId },
+          { model: effectiveModel, sessionId },
         );
       } catch (err) {
         logger.error(`Failed to dispatch text: ${err}`);
@@ -726,7 +727,6 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
       const duration = (msg.duration as number) || 0;
       let coverUrl = msg.cover_url as string | undefined;
       const model = (msg.model as string) || "";
-      const thinkingLevel = (msg.thinking_level as string) || (msg.thinking_effort as string) || "";
       if (!(await canAccountAccessAgent(client.accountId, agentId))) {
         send(ws, { type: "error", error: "Agent not allowed", request_id: requestId });
         return;
@@ -827,7 +827,7 @@ async function handleClientMessage(clientId: string, ws: WebSocket, msg: Record<
           requestId,
           agentId,
           { type: mediaType, fileName, filePath },
-          { model, thinkingLevel, sessionId },
+          { model, sessionId },
         );
       } catch (err) {
         logger.error(`Failed to process media: ${err}`);
@@ -881,7 +881,7 @@ async function dispatchToAgent(
     contentType?: string;
     extraMedia?: Array<{ type?: string; filePath: string; fileName: string; contentType: string }>;
   },
-  overrides?: { model?: string; thinkingLevel?: string; sessionId?: string },
+  overrides?: { model?: string; sessionId?: string },
   options: { internalCommand?: "stop"; sessionId?: string } = {},
 ): Promise<void> {
   const log = logger.withAccount(accountId);
@@ -949,7 +949,6 @@ async function dispatchToAgent(
       source: "chat",
       media: turnMedia,
       modelOverride: overrides?.model,
-      thinkingLevelOverride: overrides?.thinkingLevel as ThinkingLevel | undefined,
       onStreamDelta: (evt) => trace.onStreamDelta(evt),
       onTurnEvent: (evt) => trace.onTurnEvent(evt),
       onToolEvent: (evt) => trace.onToolEvent(evt),
