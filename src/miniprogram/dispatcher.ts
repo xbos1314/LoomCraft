@@ -64,6 +64,7 @@ export async function dispatchMiniprogramCreateToAgent(
     '3. 禁止修改数据库文件路径，禁止 DROP TABLE / 删表重建；改表结构必须用 ALTER TABLE 增量迁移。',
     '4. 禁止把默认值强行写回已有配置（如把用户设置的上限改回初始值）。',
     '5. 如需造测试数据，只能写入独立的测试库文件（如 data/test.db）并使用独立接口路径；测试结束后只删除该测试文件。',
+    '6. data/ 下四个基座设计配置（scene-config.json / dataset.json / slides.json / storyboard.json）可以用 write_file 修改内容，用于与 app/src/data/ 内的副本保持一致；数据库文件、-wal/-shm 与 data/files/ 上传附件禁止任何读写。',
   ].join('\n');
   await dispatchToAgent(
     accountId,
@@ -106,6 +107,7 @@ export async function dispatchMiniprogramEditToAgent(
     '4. 禁止把默认值强行写回已有配置（如把用户设置的上限改回初始值）。',
     '5. 如需造测试数据，只能写入独立的测试库文件（如 data/test.db）并使用独立接口路径；测试结束后只删除该测试文件，绝不触碰正式数据库。',
     '6. build / validate 不会清空 data/，也不需要为了“干净”而删除它。',
+    '7. data/ 下四个基座设计配置（scene-config.json / dataset.json / slides.json / storyboard.json）可以用 write_file 修改内容，用于与 app/src/data/ 内的副本保持一致；数据库文件、-wal/-shm 与 data/files/ 上传附件禁止任何读写。',
   ].join('\n');
   await dispatchToAgent(
     accountId,

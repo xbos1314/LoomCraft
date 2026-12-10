@@ -71,11 +71,13 @@ export interface ToolExecutionContext {
 
 | action | 参数 | 约束 |
 |---|---|---|
-| `read_file` | `app_id, path, start_line?, end_line?` | 只允许 `app/**`、`server/**`、`README.md`；拒绝 `data/*.db` 与 `node_modules/` |
-| `write_file` | `app_id, path, content` | 只允许 `app/src/**`、`app/public/**`、`app/index.html`、`server/**`；非超管禁止覆写 `app/vite.config.*`、`app/package.json`、`dist/**`、`data/**`、`releases/**` |
+| `read_file` | `app_id, path, start_line?, end_line?` | 只允许 `app/**`、`server/**`、`docs/**`、`data/**`（文本配置）与 `README.md`；拒绝 `data/*.db`（含 `-wal`/`-shm`）、`data/files/**`、`dist/**`、`node_modules/**`、`releases/**`、隐藏文件 |
+| `write_file` | `app_id, path, content` | 只允许 `app/src/**`、`app/public/**`、`app/index.html`、`server/**`、`docs/**/*.md` 与四个基座设计配置（`data/scene-config.json`、`data/dataset.json`、`data/slides.json`、`data/storyboard.json`）；非超管禁止覆写 `app/vite.config.*`、`app/package.json`；`dist/**`、`releases/**`、数据库与上传附件一律拒绝 |
 | `edit_file` | `app_id, path, edits: [{target, replacement}]` | 精确查找替换，省 Token |
-| `delete_file` | `app_id, path` | 同 `write_file` 白名单，禁止删 `data/` 与入口配置 |
+| `delete_file` | `app_id, path` | 同 `write_file` 白名单，禁止删 `docs/**`、`data/**` 与入口配置 |
 | `batch_write_files` | `app_id, files: [{path, content}]` | 单批 ≤ 20 文件、总量 ≤ 1 MB |
+
+> 路径策略只有一份实现：`src/miniprogram/project-path-policy.ts`。智能体工具（`file-ops.ts`）与源码速览面板（`storage.readProjectTextFile` / `writeProjectTextFile`）共用它，两边对同一路径必须给出同一结论。
 
 其余 action：`create` / `get` / `list` / `update` / `update_profile` / `list_files` / `parse_dataset` / `validate_project` / `build` / `create_task` / `update_task` / `set_ready` / `set_failed`。
 

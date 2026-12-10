@@ -122,7 +122,7 @@ ${notes}
 
   writeFile(
     path.join(paths.docsDir, 'requirement.md'),
-    `# 3D 交互展厅 / 数字孪生设计说明：${displayName}\n\n## 核心需求\n${prompt}\n\n## 基座内置能力\n- Three.js WebGL 渲染器 + OrbitControls 360° 阻尼交互（支持 PC 鼠标与手机双指触控）\n- 3D 热点实时屏幕投影 + 点击平滑镜头飞向聚焦 + 遥测详情面板\n- 支持「爆炸拆解」「自动巡航」「多相机视角预设」「全屏展示」\n- 核心场景建模位于 \`app/src/scene/buildScene.js\`\n\n## 场景配置（必须两份同步修改）\n- \`app/src/data/scene-config.json\`：随前端打包的初始配置\n- \`data/scene-config.json\`：\`server/index.js\` 的 \`/config\` 接口返回的**运行时配置**；前端加载后会用它覆盖打包配置\n\n> ⚠️ 只改其中一份会导致线上与源码不一致。构建校验会拦截「热点坐标系不一致」（例如服务端仍是 \`position\` 世界坐标、前端已改为 \`lat\`/\`lon\` 经纬度）并直接判定构建失败。\n>\n> 每个热点必须提供可用坐标：有限数值的 \`lat\` + \`lon\`（球体/地图类场景），或长度为 3 的有限数值 \`position\` 数组（舞台/展台类场景）。坐标缺失会让 3D 场景装配抛出 \`createRadialGradient non-finite\` 并整场景失败。\n`,
+    `# 3D 交互展厅 / 数字孪生设计说明：${displayName}\n\n## 核心需求\n${prompt}\n\n## 基座内置能力\n- Three.js WebGL 渲染器 + OrbitControls 360° 阻尼交互（支持 PC 鼠标与手机双指触控）\n- 3D 热点实时屏幕投影 + 点击平滑镜头飞向聚焦 + 遥测详情面板\n- 支持「爆炸拆解」「自动巡航」「多相机视角预设」「全屏展示」\n- 核心场景建模位于 \`app/src/scene/buildScene.js\`\n\n## 场景配置（必须两份同步修改）\n- \`app/src/data/scene-config.json\`：随前端打包的初始配置\n- \`data/scene-config.json\`：\`server/index.js\` 的 \`/config\` 接口返回的**运行时配置**；前端加载后会用它覆盖打包配置\n\n> ⚠️ 只改其中一份会导致线上与源码不一致。构建校验会拦截「热点坐标系不一致」（例如服务端仍是 \`position\` 世界坐标、前端已改为 \`lat\`/\`lon\` 经纬度）并直接判定构建失败。两份都可用 \`loomcraft_miniprogram\` 的 \`read_file\` / \`write_file\` 直接读写，请成对修改。\n>\n> 每个热点必须提供可用坐标：有限数值的 \`lat\` + \`lon\`（球体/地图类场景），或长度为 3 的有限数值 \`position\` 数组（舞台/展台类场景）。坐标缺失会让 3D 场景装配抛出 \`createRadialGradient non-finite\` 并整场景失败。\n`,
   );
 
   writeFile(path.join(paths.dataDir, 'scene-config.json'), serializedConfig);
