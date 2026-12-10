@@ -142,7 +142,7 @@
               <div v-if="fileCount(call) > 1" class="trace-files">
                 <div class="trace-detail__label">涉及文件</div>
                 <ul class="trace-files__list">
-                  <li v-for="(file, idx) in call.presentation.files" :key="`f${idx}`" class="trace-files__item">
+                  <li v-for="(file, idx) in call.presentation!.files" :key="`f${idx}`" class="trace-files__item">
                     <span class="trace-files__op" :data-op="file.op">{{ fileOpLabel(file.op) }}</span>
                     <code class="trace-files__path" :title="file.path">{{ file.path }}</code>
                     <span v-if="fileSummaryText(file)" class="trace-files__stat">{{ fileSummaryText(file) }}</span>
