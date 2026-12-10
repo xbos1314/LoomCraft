@@ -1,0 +1,248 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+
+let envLoaded = false;
+
+/**
+ * Load .env and .env.local from the plugin root directory once.
+ * Existing process.env values always take precedence over file values.
+ */
+export function loadLoomCraftEnv(): void {
+  if (envLoaded) return;
+  envLoaded = true;
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const pluginRoot = path.resolve(__dirname, "../..");
+
+  for (const fileName of [".env.local", ".env"]) {
+    const filePath = path.join(pluginRoot, fileName);
+    if (fs.existsSync(filePath)) {
+      dotenv.config({ path: filePath, override: false, quiet: true } as any);
+    }
+  }
+}
+
+/**
+ * Resolve the LoomCraft runtime state/data directory.
+ * Priority:
+ * 1. LOOMCRAFT_DATA_DIR / LOOMCRAFT_STATE_DIR (explicit override)
+ * 2. ~/.loomcraft (standalone default; all runtime state lives here)
+ */
+export function resolveLoomCraftDataDir(): string {
+  const explicit =
+    process.env.LOOMCRAFT_DATA_DIR?.trim() ||
+    process.env.LOOMCRAFT_STATE_DIR?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  return path.join(os.homedir(), ".loomcraft");
+}
+
+export function getServerPort(configPort?: number): number {
+  const envPort = Number(process.env.LOOMCRAFT_PORT);
+  if (Number.isFinite(envPort) && envPort > 0 && envPort < 65536) {
+    return Math.floor(envPort);
+  }
+  return configPort ?? 9888;
+}
+
+export function getPublicOrigin(): string {
+  return (process.env.LOOMCRAFT_PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "");
+}
+
+export function getCorsOrigins(): string {
+  return process.env.LOOMCRAFT_CORS_ORIGINS?.trim() || "*";
+}
+
+export function getWebDistOverride(): string {
+  return (
+    process.env.LOOMCRAFT_WEB_DIST?.trim() ||
+    process.env.CHATCLAW_WEB_DIST?.trim() ||
+    ""
+  );
+}
+
+export function getDefaultAgentId(): string {
+  return process.env.LOOMCRAFT_DEFAULT_AGENT_ID?.trim() || "nova";
+}
+
+export function isDemoSeedEnabled(): boolean {
+  const val = (process.env.LOOMCRAFT_ENABLE_DEMO_SEED || "").trim().toLowerCase();
+  return val === "1" || val === "true" || val === "yes";
+}
+
+export function getDemoPassword(): string {
+  return (process.env.LOOMCRAFT_DEMO_PASSWORD || "").trim();
+}
+
+// ============ Standalone agent runtime feature flags ============
+
+function readFlag(name: string, fallback = false): boolean {
+  const raw = (process.env[name] || "").trim().toLowerCase();
+  if (!raw) return fallback;
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+export function getMaxAgentSteps(): number {
+  const raw = Number(process.env.LOOMCRAFT_MAX_AGENT_STEPS);
+  if (Number.isFinite(raw) && raw > 0 && raw <= 200) return Math.floor(raw);
+  return 40;
+}
+
+export function getTurnTimeoutMs(): number {
+  const raw = Number(process.env.LOOMCRAFT_TURN_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return 15 * 60 * 1000;
+}
+
+export function getMaxToolOutputBytes(): number {
+  const raw = Number(process.env.LOOMCRAFT_MAX_TOOL_OUTPUT_BYTES);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return 32 * 1024;
+}
+
+export function getToolConcurrency(): number {
+  const raw = Number(process.env.LOOMCRAFT_TOOL_CONCURRENCY);
+  if (Number.isFinite(raw) && raw > 0 && raw <= 16) return Math.floor(raw);
+  return 4;
+}
+
+/** D5: web search is disabled by default; requires an explicit search API key. */
+export function getWebSearchConfig(): {
+  enabled: boolean;
+  provider: string;
+  apiKey: string;
+  baseUrl: string;
+} {
+  const apiKey = (process.env.LOOMCRAFT_SEARCH_API_KEY || "").trim();
+  const provider = (process.env.LOOMCRAFT_SEARCH_PROVIDER || "tavily").trim();
+  const baseUrl = (
+    process.env.LOOMCRAFT_SEARCH_BASE_URL ||
+    (provider === "tavily" ? "https://api.tavily.com" : "https://api.search.brave.com")
+  ).trim().replace(/\/+$/, "");
+  return { enabled: Boolean(apiKey), provider, apiKey, baseUrl };
+}
+
+/** D6: OpenAI Whisper compatible ASR endpoint (optional). */
+export function getAsrConfig(): { enabled: boolean; baseUrl: string; apiKey: string; model: string } {
+  const baseUrl = (process.env.LOOMCRAFT_ASR_BASE_URL || "").trim().replace(/\/+$/, "");
+  const apiKey = (process.env.LOOMCRAFT_ASR_API_KEY || "").trim();
+  const model = (process.env.LOOMCRAFT_ASR_MODEL || "whisper-1").trim();
+  return { enabled: Boolean(baseUrl && apiKey), baseUrl, apiKey, model };
+}
+
+/**
+ * D6-b: on-box Whisper CLI (optional, powers `transcribe_audio` when no remote
+ * endpoint is configured).
+ *
+ * The binary is looked up in `LOOMCRAFT_ASR_LOCAL_BIN` first, then in the places
+ * a `pip install --user whisper` actually lands (launchd's PATH does not include
+ * `~/Library/Python/x.y/bin`, so PATH alone is not enough).
+ */
+const WHISPER_BIN_CANDIDATES = [
+  path.join(os.homedir(), "Library", "Python", "3.13", "bin", "whisper"),
+  path.join(os.homedir(), "Library", "Python", "3.12", "bin", "whisper"),
+  path.join(os.homedir(), "Library", "Python", "3.11", "bin", "whisper"),
+  path.join(os.homedir(), "Library", "Python", "3.10", "bin", "whisper"),
+  path.join(os.homedir(), "Library", "Python", "3.9", "bin", "whisper"),
+  path.join(os.homedir(), ".local", "bin", "whisper"),
+  "/opt/homebrew/bin/whisper",
+  "/usr/local/bin/whisper",
+];
+
+function isExecutableFile(target: string): boolean {
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile()) return false;
+    fs.accessSync(target, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveWhisperBin(): string {
+  const explicit = (process.env.LOOMCRAFT_ASR_LOCAL_BIN || "").trim();
+  if (explicit !== "") {
+    // `LOOMCRAFT_ASR_LOCAL_BIN=none` pins the backend off (remote endpoint only).
+    if (/^(none|off|0|false|disable[d]?)$/i.test(explicit)) return "";
+    return isExecutableFile(explicit) ? explicit : "";
+  }
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, "whisper");
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  for (const candidate of WHISPER_BIN_CANDIDATES) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return "";
+}
+
+/** Where openai-whisper caches `<model>.pt`; used to fail fast instead of hanging on a download. */
+export function resolveWhisperModelCacheDir(): string {
+  const xdg = (process.env.XDG_CACHE_HOME || "").trim();
+  const base = xdg !== "" ? xdg : path.join(os.homedir(), ".cache");
+  return path.join(base, "whisper");
+}
+
+export function getAsrLocalConfig(): {
+  enabled: boolean;
+  bin: string;
+  model: string;
+  modelPath: string;
+  modelReady: boolean;
+  cacheDir: string;
+} {
+  const bin = resolveWhisperBin();
+  const model = (process.env.LOOMCRAFT_ASR_LOCAL_MODEL || "base").trim() || "base";
+  const cacheDir = resolveWhisperModelCacheDir();
+  const modelPath = path.join(cacheDir, `${model}.pt`);
+  return {
+    // A binary is enough to advertise the backend; a missing model is reported
+    // at call time with a "how to fetch it" hint instead of hiding the tool.
+    enabled: bin !== "",
+    bin,
+    model,
+    modelPath,
+    modelReady: fs.existsSync(modelPath),
+    cacheDir,
+  };
+}
+
+/** D6-b: MiniMax text-to-speech endpoint (optional, powers `tts_synthesize`). */
+export function getTtsConfig(): {
+  enabled: boolean;
+  apiKey: string;
+  paygApiKey: string;
+  baseUrl: string;
+  model: string;
+  defaultVoice: string;
+} {
+  // `LOOMCRAFT_TTS_*` wins; the legacy `MINIMAX_*` names are honoured so an
+  // existing `~/.zshrc` export keeps working without duplicating the secret.
+  const apiKey = (process.env.LOOMCRAFT_TTS_API_KEY || process.env.MINIMAX_API_KEY || "").trim();
+  const paygApiKey = (
+    process.env.LOOMCRAFT_TTS_PAYG_API_KEY ||
+    process.env.MINIMAX_PAYG_API_KEY ||
+    ""
+  ).trim();
+  const baseUrl = (process.env.LOOMCRAFT_TTS_BASE_URL || "https://api.minimaxi.com")
+    .trim()
+    .replace(/\/+$/, "");
+  const model = (process.env.LOOMCRAFT_TTS_MODEL || "speech-2.8-hd").trim();
+  const defaultVoice = (process.env.LOOMCRAFT_TTS_VOICE || "Chinese (Mandarin)_Warm_Girl").trim();
+  return { enabled: Boolean(apiKey), apiKey, paygApiKey, baseUrl, model, defaultVoice };
+}
+
+/** D7: admin_exec stays disabled unless the env flag is explicitly enabled. */
+export function isAdminExecAllowed(): boolean {
+  return readFlag("LOOMCRAFT_ALLOW_ADMIN_EXEC", false);
+}
+
+export function isStandaloneMode(): boolean {
+  return true;
+}

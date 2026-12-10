@@ -1,0 +1,538 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as platformDB from '../../../db/platform.js';
+import { resetSecretBoxForTests } from '../../crypto/secret-box.js';
+import { SessionStore } from '../../session/session-store.js';
+import { AgentLoop, type ToolCatalog, type ToolExecutor } from '../agent-loop.js';
+import { InboxManager, AgentBusyError } from '../inbox-manager.js';
+import type { LlmMessage, LlmToolDefinition } from '../../llm/types.js';
+import type { RoutedStreamEvent, RoutedStreamer } from '../agent-loop.js';
+import type { ToolExecResult, ToolExecutionContext } from '../../tools/types.js';
+import type { DeliveredMessage, TurnInput } from '../../types.js';
+import { LoomAgentEngine } from '../../loom-agent-engine.js';
+
+type Script = (ctx: { call: number; messages: LlmMessage[]; signal: AbortSignal }) => AsyncGenerator<RoutedStreamEvent>;
+
+function scriptedRouter(script: Script): RoutedStreamer & { calls: number } {
+  const router = {
+    calls: 0,
+    async *streamWithFallback(params: {
+      messages: LlmMessage[];
+      signal: AbortSignal;
+      tools: LlmToolDefinition[];
+    }): AsyncGenerator<RoutedStreamEvent, void, unknown> {
+      router.calls += 1;
+      for await (const event of script({ call: router.calls, messages: params.messages, signal: params.signal })) {
+        yield event;
+      }
+    },
+  };
+  return router as RoutedStreamer & { calls: number };
+}
+
+function textReply(text: string): RoutedStreamEvent[] {
+  return [
+    { event: { type: 'text_delta', delta: text }, modelId: 'test/model' },
+    { event: { type: 'usage', inputTokens: 10, outputTokens: 5 }, modelId: 'test/model' },
+    { event: { type: 'done', stopReason: 'end_turn' }, modelId: 'test/model' },
+  ];
+}
+
+function toolCallReply(calls: Array<{ index: number; id: string; name: string; args: string }>): RoutedStreamEvent[] {
+  const events: RoutedStreamEvent[] = [];
+  for (const call of calls) {
+    events.push({
+      event: { type: 'tool_call_start', index: call.index, id: call.id, name: call.name },
+      modelId: 'test/model',
+    });
+    events.push({
+      event: { type: 'tool_call_delta', index: call.index, argumentsDelta: call.args },
+      modelId: 'test/model',
+    });
+    events.push({
+      event: {
+        type: 'tool_call_end',
+        index: call.index,
+        id: call.id,
+        name: call.name,
+        argumentsJson: call.args,
+      },
+      modelId: 'test/model',
+    });
+  }
+  events.push({ event: { type: 'done', stopReason: 'tool_use' }, modelId: 'test/model' });
+  return events;
+}
+
+const catalog: ToolCatalog = {
+  toLlmToolDefinitions: () => [
+    { name: 'read_file', description: 'read', parameters: { type: 'object' } },
+    { name: 'write_file', description: 'write', parameters: { type: 'object' } },
+  ],
+  get: (name: string) => ({ concurrency: name === 'write_file' ? 'serial' : 'parallel' }),
+};
+
+function makeExecutor(
+  handler: (params: { toolName: string; ctx: ToolExecutionContext; args: any }) => Promise<ToolExecResult>,
+): ToolExecutor & { calls: Array<{ toolName: string; args: any }> } {
+  const calls: Array<{ toolName: string; args: any }> = [];
+  return {
+    calls,
+    async execute(params) {
+      const args = JSON.parse(params.argumentsJson || '{}');
+      calls.push({ toolName: params.toolName, args });
+      return handler({ toolName: params.toolName, ctx: params.ctx, args });
+    },
+  };
+}
+
+describe('AgentLoop (turn/step state machine)', () => {
+  let tmpDir = '';
+  let store: SessionStore;
+  const envKeys = ['LOOMCRAFT_DATA_DIR', 'LOOMCRAFT_MASTER_KEY'] as const;
+  const prevEnv: Record<string, string | undefined> = {};
+
+  const accountId = 'acc_loop_test';
+  const agentId = 'agent-loop-test';
+
+  function makeLoop(router: RoutedStreamer, executor: ToolExecutor, options: Partial<{ maxSteps: number; turnTimeoutMs: number }> = {}) {
+    return new AgentLoop({
+      router,
+      tools: catalog,
+      toolExecutor: executor,
+      sessionStore: store,
+      maxSteps: options.maxSteps ?? 10,
+      turnTimeoutMs: options.turnTimeoutMs ?? 5000,
+      createToolContext: (params) => ({
+        turnId: params.turnId,
+        step: params.step,
+        accountId: params.input.accountId,
+        username: params.input.accountId,
+        agentId: params.input.agentId,
+        isSuperAdmin: false,
+        permissions: new Set<string>(['agent:chat']),
+        workspaceDir: path.join(tmpDir, 'workspaces', params.input.agentId),
+        signal: new AbortController().signal,
+      }),
+      buildSystemPrompt: () => 'SYSTEM',
+    });
+  }
+
+  function input(overrides: Partial<TurnInput> = {}): TurnInput {
+    return {
+      accountId,
+      agentId,
+      text: '你好',
+      source: 'chat',
+      ...overrides,
+    };
+  }
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-loop-'));
+    for (const key of envKeys) prevEnv[key] = process.env[key];
+    process.env.LOOMCRAFT_DATA_DIR = tmpDir;
+    process.env.LOOMCRAFT_MASTER_KEY = 'loop-test-master';
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+    store = new SessionStore(tmpDir);
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key]!;
+    }
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('completes a single text turn and journals every event in order', async () => {
+    const router = scriptedRouter(async function* () {
+      for (const event of textReply('你好，很高兴见到你')) yield event;
+    });
+    const delivered: DeliveredMessage[] = [];
+    const activities: string[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'unused' })));
+
+    const result = await loop.runTurn(
+      input({
+        onDeliverMessage: async (msg) => { delivered.push(msg); },
+        onActivity: (evt) => { activities.push(evt.status); },
+      }),
+    );
+
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('你好，很高兴见到你');
+    expect(result.steps).toBe(1);
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(delivered).toEqual([{ text: '你好，很高兴见到你', kind: 'final' }]);
+    expect(activities).toContain('answering');
+    expect(activities[activities.length - 1]).toBe('succeeded');
+
+    const events = await store.readActiveEvents(accountId, agentId);
+    expect(events.map((e) => e.type)).toEqual([
+      'session_start',
+      'turn_start',
+      'user_message',
+      'assistant_step',
+      'turn_end',
+    ]);
+  });
+
+  it('carries tool artifacts into the delivered message and strips the duplicated link', async () => {
+    const audioPath = path.join(tmpDir, 'files', accountId, 'hi.mp3');
+    fs.mkdirSync(path.dirname(audioPath), { recursive: true });
+    fs.writeFileSync(audioPath, Buffer.from('ID3fake'));
+
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        for (const event of toolCallReply([
+          { index: 0, id: 'call_tts', name: 'read_file', args: '{"text":"你好"}' },
+        ])) yield event;
+        return;
+      }
+      // A model that still pastes the protected path must not produce a second player.
+      for (const event of textReply(`语音已发送。\n[🔊 点此播放语音](${audioPath})`)) yield event;
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const loop = makeLoop(
+      router,
+      makeExecutor(async () => ({
+        ok: true,
+        content: '{"ok":true}',
+        artifacts: [{ type: 'audio', filePath: audioPath, fileName: 'hi.mp3', durationMs: 3200 }],
+      })),
+    );
+
+    await loop.runTurn(
+      input({
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].attachments).toMatchObject([
+      { type: 'audio', fileName: 'hi.mp3', filePath: audioPath, durationMs: 3200 },
+    ]);
+    expect(delivered[0].text).toBe('语音已发送。');
+    expect(delivered[0].text).not.toContain(audioPath);
+  });
+
+  it('drops artifacts from failed tool calls and keeps the plain text reply', async () => {
+    const audioPath = path.join(tmpDir, 'files', accountId, 'broken.mp3');
+
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        for (const event of toolCallReply([
+          { index: 0, id: 'call_bad', name: 'read_file', args: '{"text":"x"}' },
+        ])) yield event;
+        return;
+      }
+      for (const event of textReply('合成失败了')) yield event;
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const loop = makeLoop(
+      router,
+      makeExecutor(async () => ({
+        ok: false,
+        isError: true,
+        content: '{"ok":false}',
+        artifacts: [{ type: 'audio', filePath: audioPath, fileName: 'broken.mp3' }],
+      })),
+    );
+
+    await loop.runTurn(
+      input({
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].attachments).toBeUndefined();
+    expect(delivered[0].text).toBe('合成失败了');
+  });
+
+  it('executes parallel tool calls and finishes on the next step', async () => {
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        for (const event of toolCallReply([
+          { index: 0, id: 'call_a', name: 'read_file', args: '{"path":"app/src/App.vue"}' },
+          { index: 1, id: 'call_b', name: 'read_file', args: '{"path":"server/index.js"}' },
+        ])) yield event;
+        return;
+      }
+      for (const event of textReply('两个文件都读完了')) yield event;
+    });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const executor = makeExecutor(async ({ args }) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return { ok: true, content: `content of ${args.path}` };
+    });
+
+    const loop = makeLoop(router, executor);
+    const result = await loop.runTurn(input());
+
+    expect(result.status).toBe('completed');
+    expect(result.steps).toBe(2);
+    expect(result.finalText).toBe('两个文件都读完了');
+    expect(executor.calls).toHaveLength(2);
+    expect(maxInFlight).toBe(2);
+
+    const events = await store.readActiveEvents(accountId, agentId);
+    const types = events.map((e) => e.type);
+    expect(types).toEqual([
+      'session_start',
+      'turn_start',
+      'user_message',
+      'assistant_step',
+      'tool_result',
+      'tool_result',
+      'assistant_step',
+      'turn_end',
+    ]);
+
+    // Second step must see both tool results in its prompt.
+    const secondStepMessages = (router as any).calls;
+    expect(secondStepMessages).toBe(2);
+  });
+
+  it('detects repeated identical failing tool calls and nudges the model', async () => {
+    let step = 0;
+    const router = scriptedRouter(async function* () {
+      step += 1;
+      if (step <= 4) {
+        for (const event of toolCallReply([
+          { index: 0, id: `call_${step}`, name: 'read_file', args: '{"path":"missing.vue"}' },
+        ])) yield event;
+        return;
+      }
+      for (const event of textReply('我无法读取该文件，请确认路径。')) yield event;
+    });
+    const executor = makeExecutor(async () => ({
+      ok: false,
+      content: JSON.stringify({ ok: false, error: 'ENOENT' }),
+      isError: true,
+      error: 'ENOENT',
+    }));
+
+    const loop = makeLoop(router, executor);
+    const result = await loop.runTurn(input());
+
+    expect(result.status).toBe('completed');
+    const events = await store.readActiveEvents(accountId, agentId);
+    const nudge = events.find(
+      (event) =>
+        event.type === 'user_message' &&
+        event.content.some((part) => part.type === 'text' && part.text.includes('系统提示')),
+    );
+    expect(nudge).toBeTruthy();
+    expect(events.filter((e) => e.type === 'tool_result').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('stops at max steps instead of looping forever', async () => {
+    const router = scriptedRouter(async function* ({ call }) {
+      for (const event of toolCallReply([
+        { index: 0, id: `call_${call}`, name: 'read_file', args: `{"path":"f${call}.txt"}` },
+      ])) yield event;
+    });
+    const executor = makeExecutor(async () => ({ ok: true, content: 'ok' }));
+
+    const loop = makeLoop(router, executor, { maxSteps: 3 });
+    const result = await loop.runTurn(input());
+    expect(result.status).toBe('max_steps_reached');
+    expect(result.steps).toBe(3);
+  });
+
+  it('aborts an in-flight turn immediately when the signal fires', async () => {
+    let releaseStream: (() => void) | null = null;
+    const router = scriptedRouter(async function* ({ signal }) {
+      yield { event: { type: 'text_delta', delta: '正在生成' }, modelId: 'test/model' };
+      await new Promise<void>((resolve) => {
+        releaseStream = resolve;
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      yield { event: { type: 'done', stopReason: signal.aborted ? 'aborted' : 'end_turn' }, modelId: 'test/model' };
+    });
+
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const controller = new AbortController();
+    const promise = loop.runTurn(input(), { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    controller.abort();
+    releaseStream?.();
+    const result = await promise;
+
+    expect(result.status).toBe('aborted');
+    const events = await store.readActiveEvents(accountId, agentId);
+    const end = events[events.length - 1];
+    expect(end.type).toBe('turn_end');
+    if (end.type === 'turn_end') expect(end.status).toBe('aborted');
+  });
+
+  it('resets and clears context on /new while archiving the old journal', async () => {
+    const router = scriptedRouter(async function* () {
+      for (const event of textReply('回复')) yield event;
+    });
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    await loop.runTurn(input({ text: '第一轮' }));
+
+    const before = await store.readActiveEvents(accountId, agentId);
+    expect(before.some((e) => e.type === 'user_message')).toBe(true);
+
+    const oldSessionId = (await store.readMeta(accountId, agentId)).activeSessionId;
+    await store.resetSession(accountId, agentId);
+    const after = await store.readActiveEvents(accountId, agentId);
+    expect(after.map((e) => e.type)).toEqual(['session_start']);
+    expect(await store.listSessionIds(accountId, agentId)).toContain(oldSessionId);
+    expect((await store.readSessionEvents(accountId, agentId, oldSessionId)).length).toBeGreaterThan(0);
+  });
+});
+
+describe('InboxManager / engine concurrency', () => {
+  it('serialises queued turns and rejects fail-fast dispatches while busy', async () => {
+    const inbox = new InboxManager();
+    const first = await inbox.acquire('acc', 'agent', { queue: true });
+    expect(inbox.isBusy('acc', 'agent')).toBe(true);
+
+    await expect(inbox.acquire('acc', 'agent', { queue: false })).rejects.toBeInstanceOf(AgentBusyError);
+
+    let secondAcquired = false;
+    const secondPromise = inbox.acquire('acc', 'agent', { queue: true }).then((lease) => {
+      secondAcquired = true;
+      return lease;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(secondAcquired).toBe(false);
+
+    first.release();
+    const second = await secondPromise;
+    expect(secondAcquired).toBe(true);
+    expect(inbox.isBusy('acc', 'agent')).toBe(true);
+    second.release();
+    expect(inbox.isBusy('acc', 'agent')).toBe(false);
+  });
+
+  it('aborts the running turn via abortTurn()', async () => {
+    const inbox = new InboxManager();
+    const lease = await inbox.acquire('acc2', 'agent2');
+    expect(inbox.abort('acc2', 'agent2')).toBe(true);
+    expect(lease.controller.signal.aborted).toBe(true);
+    expect(inbox.abort('acc2', 'agent2')).toBe(false);
+    lease.release();
+  });
+});
+
+describe('LoomAgentEngine turn delegation', () => {
+  let tmpDir = '';
+  const envKeys = ['LOOMCRAFT_DATA_DIR', 'LOOMCRAFT_MASTER_KEY'] as const;
+  const prevEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-engine-'));
+    for (const key of envKeys) prevEnv[key] = process.env[key];
+    process.env.LOOMCRAFT_DATA_DIR = tmpDir;
+    process.env.LOOMCRAFT_MASTER_KEY = 'engine-test-master';
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key]!;
+    }
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('routes chat turns, tracks busy state and delivers results', async () => {
+    const router = scriptedRouter(async function* ({ signal }) {
+      yield { event: { type: 'text_delta', delta: 'engine reply' }, modelId: 'test/model' };
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener('abort', () => resolve(), { once: true });
+        setTimeout(resolve, 40);
+      });
+      yield { event: { type: 'done', stopReason: signal.aborted ? 'aborted' : 'end_turn' }, modelId: 'test/model' };
+    });
+
+    const engine = new LoomAgentEngine({
+      dataDir: tmpDir,
+      router: router as any,
+      sessionStore: new SessionStore(tmpDir),
+      toolExecutor: { execute: async () => ({ ok: true, content: 'ok' }) },
+      toolRegistry: { toLlmToolDefinitions: () => [], get: () => undefined, list: () => [], listForContext: () => [], register: () => {}, registerAll: () => {}, unregister: () => {} } as any,
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const firstPromise = engine.runTurn({
+      accountId: 'acc_engine',
+      agentId: 'agent_engine',
+      text: 'hi',
+      source: 'chat',
+      onDeliverMessage: async (msg) => { delivered.push(msg); },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(engine.isBusy('acc_engine', 'agent_engine')).toBe(true);
+
+    const busyResult = await engine.runTurn({
+      accountId: 'acc_engine',
+      agentId: 'agent_engine',
+      text: 'project dispatch',
+      source: 'project',
+    });
+    expect(busyResult.status).toBe('failed');
+    expect(busyResult.error).toContain('正在处理');
+
+    const result = await firstPromise;
+    expect(result.status).toBe('completed');
+    expect(delivered.some((msg) => msg.text.includes('engine reply'))).toBe(true);
+    expect(engine.isBusy('acc_engine', 'agent_engine')).toBe(false);
+
+    const pref = await engine.getSessionPreference('acc_engine', 'agent_engine');
+    await engine.setSessionPreference('acc_engine', 'agent_engine', { model: 'x/y' });
+    expect(await engine.getSessionPreference('acc_engine', 'agent_engine')).toMatchObject({ model: 'x/y' });
+    await engine.setSessionPreference('acc_engine', 'agent_engine', { model: '__default__' });
+    expect((await engine.getSessionPreference('acc_engine', 'agent_engine')).model).toBe('');
+    expect(pref.thinkingLevel).toBe('medium');
+  });
+
+  it('aborts through abortTurn()', async () => {
+    const router = scriptedRouter(async function* ({ signal }) {
+      yield { event: { type: 'text_delta', delta: 'partial' }, modelId: 'test/model' };
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      yield { event: { type: 'done', stopReason: 'aborted' }, modelId: 'test/model' };
+    });
+    const engine = new LoomAgentEngine({
+      dataDir: tmpDir,
+      router: router as any,
+      sessionStore: new SessionStore(tmpDir),
+      toolExecutor: { execute: async () => ({ ok: true, content: 'ok' }) },
+      toolRegistry: { toLlmToolDefinitions: () => [], get: () => undefined, list: () => [], listForContext: () => [], register: () => {}, registerAll: () => {}, unregister: () => {} } as any,
+    });
+
+    const promise = engine.runTurn({ accountId: 'acc_abort', agentId: 'agent_abort', text: 'go', source: 'chat' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(engine.abortTurn('acc_abort', 'agent_abort')).toBe(true);
+    const result = await promise;
+    expect(result.status).toBe('aborted');
+  });
+});

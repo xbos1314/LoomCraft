@@ -1,0 +1,38 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+web/node_modules/
+web/dist/
+coverage/
+
+# Environment Secrets & Certificates
+.env
+.env.*
+!.env.example
+web/.env
+web/.env.*
+!web/.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Local Runtime Data, Logs & Databases
+*.db
+*.sqlite
+*.sqlite3
+*.log
+sessions/
+archived_sessions/
+
+# IDE, OS & Temporary Files
+.DS_Store
+.idea/
+.vscode/
+.worktrees/
+.claude/
+tmp/
+
+# Local agent workspace metadata (never shipped)
+.workbuddy/

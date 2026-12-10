@@ -1,0 +1,37 @@
+services:
+  loomcraft:
+    build: .
+    image: loomcraft:latest
+    container_name: loomcraft
+    restart: unless-stopped
+    ports:
+      - "9888:9888"
+    environment:
+      # Generate with: openssl rand -hex 32
+      LOOMCRAFT_TOKEN_SECRET: ${LOOMCRAFT_TOKEN_SECRET:?set LOOMCRAFT_TOKEN_SECRET in .env}
+      LOOMCRAFT_MASTER_KEY: ${LOOMCRAFT_MASTER_KEY:-}
+      LOOMCRAFT_PORT: "9888"
+      LOOMCRAFT_DATA_DIR: /data
+      LOOMCRAFT_PUBLIC_ORIGIN: ${LOOMCRAFT_PUBLIC_ORIGIN:-}
+      LOOMCRAFT_CORS_ORIGINS: ${LOOMCRAFT_CORS_ORIGINS:-*}
+      # Optional managed capabilities (off by default)
+      LOOMCRAFT_SEARCH_API_KEY: ${LOOMCRAFT_SEARCH_API_KEY:-}
+      LOOMCRAFT_ASR_BASE_URL: ${LOOMCRAFT_ASR_BASE_URL:-}
+      LOOMCRAFT_ASR_API_KEY: ${LOOMCRAFT_ASR_API_KEY:-}
+      LOOMCRAFT_ASR_MODEL: ${LOOMCRAFT_ASR_MODEL:-whisper-1}
+      LOOMCRAFT_ALLOW_ADMIN_EXEC: ${LOOMCRAFT_ALLOW_ADMIN_EXEC:-false}
+    volumes:
+      - loomcraft-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9888/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  loomcraft-data:

@@ -1,0 +1,685 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import { getMaxToolOutputBytes, getToolConcurrency } from '../../config/env.js';
+import { logger } from '../../util/logger.js';
+import type { LlmMessage, LlmToolDefinition, TokenUsage } from '../llm/types.js';
+import type { RoutedStreamEvent } from '../llm/router.js';
+import { ShadowCompactor, buildContext } from '../session/compactor.js';
+import type { SessionStore } from '../session/session-store.js';
+import type { ContentPart } from '../llm/types.js';
+import type {
+  AgentActivityEvent,
+  DeliveredMessage,
+  SteerMessage,
+  TurnInput,
+  TurnResult,
+  TurnStatus,
+} from '../types.js';
+import type { ToolExecResult } from '../tools/types.js';
+import type { ToolArtifact, ToolExecutionContext } from '../tools/types.js';
+import { sharedMutex, workspaceLockKey } from '../../util/keyed-mutex.js';
+
+/**
+ * Tools that mutate the agent workspace. Parallel sessions of the same agent
+ * share that directory, so their critical sections are serialised. Project file
+ * writes go through `loomcraft_miniprogram` and are protected by the project
+ * turn lock instead (never both, or the non-reentrant mutex would deadlock).
+ */
+const WORKSPACE_WRITE_TOOLS = new Set(['memory_append']);
+
+export interface ToolCatalog {
+  toLlmToolDefinitions(ctx: ToolExecutionContext): LlmToolDefinition[];
+  get?(name: string): { concurrency?: string } | undefined;
+}
+
+export interface ToolExecutor {
+  execute(params: {
+    toolName: string;
+    argumentsJson: string;
+    ctx: ToolExecutionContext;
+  }): Promise<ToolExecResult>;
+}
+
+export interface RoutedStreamer {
+  streamWithFallback(params: {
+    accountId?: string;
+    agentId?: string;
+    modelOverride?: string;
+    systemPrompt: string;
+    messages: LlmMessage[];
+    tools: LlmToolDefinition[];
+    thinkingLevel: string;
+    maxTokens?: number;
+    temperature?: number;
+    signal: AbortSignal;
+    sessionId?: string;
+    onFailover?: (info: { from: string; to: string; reason: string }) => void;
+  }): AsyncGenerator<RoutedStreamEvent, void, unknown>;
+}
+
+export interface AgentLoopDeps {
+  router: RoutedStreamer;
+  tools: ToolCatalog;
+  toolExecutor: ToolExecutor;
+  sessionStore: SessionStore;
+  compactor?: ShadowCompactor;
+  buildSystemPrompt: (params: { input: TurnInput; ctx: ToolExecutionContext }) => Promise<string> | string;
+  createToolContext: (params: {
+    turnId: string;
+    step: number;
+    input: TurnInput;
+  }) => ToolExecutionContext;
+  maxSteps?: number;
+  turnTimeoutMs?: number;
+  concurrency?: number;
+  maxToolOutputBytes?: number;
+  summarize?: (messages: LlmMessage[]) => Promise<string>;
+}
+
+interface AccumulatedToolCall {
+  index: number;
+  id: string;
+  name: string;
+  argumentsJson: string;
+}
+
+const TRUNCATION_MARKER = '\n\n... [输出过长已截断，请使用行范围（start_line/end_line）分段读取] ...\n\n';
+
+export function truncateToolOutput(content: string, maxBytes = getMaxToolOutputBytes()): string {
+  const text = String(content ?? '');
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const headBytes = Math.floor(maxBytes * 0.6);
+  const tailBytes = Math.floor(maxBytes * 0.35);
+  const buffer = Buffer.from(text, 'utf8');
+  const head = buffer.subarray(0, headBytes).toString('utf8');
+  const tail = buffer.subarray(Math.max(headBytes, buffer.length - tailBytes)).toString('utf8');
+  return `${head}${TRUNCATION_MARKER}${tail}`;
+}
+
+function buildUserContent(input: TurnInput): ContentPart[] {
+  const parts: ContentPart[] = [];
+  if (input.text?.trim()) parts.push({ type: 'text', text: input.text });
+  for (const media of input.media || []) {
+    if (media.type === 'image') {
+      try {
+        // Lazily read images so text-only turns never touch the filesystem.
+        const data = fs.readFileSync(media.filePath);
+        parts.push({
+          type: 'image',
+          mimeType: media.mimeType || 'image/png',
+          dataBase64: data.toString('base64'),
+        });
+      } catch (err) {
+        parts.push({ type: 'text', text: `[图片读取失败: ${media.fileName}]` });
+        logger.warn(`Failed to read image ${media.filePath}: ${String(err)}`);
+      }
+    } else if (media.type === 'audio') {
+      parts.push({ type: 'text', text: `[语音附件: ${media.fileName}]（可调用 ASR 转写工具）` });
+    } else {
+      parts.push({ type: 'text', text: `[附件: ${media.fileName}]（路径: ${media.filePath}）` });
+    }
+  }
+  if (parts.length === 0) parts.push({ type: 'text', text: input.text || '' });
+  return parts;
+}
+
+function canonicalArgs(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    const sort = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(sort);
+      if (value && typeof value === 'object') {
+        return Object.keys(value as Record<string, unknown>)
+          .sort()
+          .reduce<Record<string, unknown>>((acc, key) => {
+            acc[key] = sort((value as Record<string, unknown>)[key]);
+            return acc;
+          }, {});
+      }
+      return value;
+    };
+    return JSON.stringify(sort(parsed));
+  } catch {
+    return String(raw || '');
+  }
+}
+
+/**
+ * Turn / Step state machine (doc 03 §2).
+ *
+ * One `runTurn` = one Turn; each LLM round-trip + tool round is a Step.
+ */
+export class AgentLoop {
+  private readonly deps: AgentLoopDeps;
+
+  constructor(deps: AgentLoopDeps) {
+    this.deps = deps;
+  }
+
+  async runTurn(input: TurnInput, options: { signal?: AbortSignal } = {}): Promise<TurnResult> {
+    const turnId = `turn_${Date.now().toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 6)}`;
+    const store = this.deps.sessionStore;
+    // Files produced by tools this turn that must reach the user as their own
+    // chat message (voice bubble, image…). Keyed by path to stay idempotent when
+    // the model retries a tool call.
+    const turnArtifacts = new Map<string, ToolArtifact>();
+    const { meta, sessionId } = await store.ensureSession(input.accountId, input.agentId, input.sessionId);
+    const appendEvent = (event: Parameters<typeof store.appendEvent>[2]) =>
+      store.appendEvent(input.accountId, input.agentId, event, sessionId);
+
+    // ---- model / thinking preference resolution ----
+    let modelOverride = meta.modelOverride;
+    if (input.modelOverride !== undefined) {
+      const requested = String(input.modelOverride || '').trim();
+      modelOverride = requested === '__default__' ? '' : requested;
+      await store.setPreference(input.accountId, input.agentId, { model: input.modelOverride });
+    }
+    const thinkingLevel = String(input.thinkingLevelOverride || meta.thinkingLevel || 'medium');
+
+    // ---- local abort controller: external signal OR turn timeout ----
+    const localController = new AbortController();
+    const abortExternal = () => localController.abort();
+    options.signal?.addEventListener('abort', abortExternal, { once: true });
+    if (options.signal?.aborted) localController.abort();
+    const timeoutMs = this.deps.turnTimeoutMs ?? 15 * 60 * 1000;
+    const timer = setTimeout(() => {
+      if (!localController.signal.aborted) {
+        logger.warn(`Turn ${turnId} exceeded ${timeoutMs}ms, aborting`);
+        localController.abort();
+      }
+    }, timeoutMs);
+    timer.unref?.();
+
+    const emitActivity = (status: AgentActivityEvent['status'], extra?: Partial<AgentActivityEvent>) => {
+      input.onActivity?.({ status, updatedAt: Date.now(), ...extra });
+    };
+
+    await appendEvent({
+      type: 'turn_start',
+      turnId,
+      source: input.source,
+      model: modelOverride || '(resolved)',
+      thinkingLevel,
+      ts: Date.now(),
+    });
+    await appendEvent({
+      type: 'user_message',
+      turnId,
+      content: buildUserContent(input),
+      ts: Date.now(),
+    });
+
+    let steps = 0;
+    let finalText = '';
+    let status: TurnStatus = 'completed';
+    let errorMessage: string | undefined;
+    let lastModelId = '';
+    const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+    const loopGuard = new Map<string, { count: number; lastError: boolean }>();
+    const maxSteps = this.deps.maxSteps ?? 40;
+
+    const consumeSteers = async (step: number): Promise<boolean> => {
+      if (!input.drainSteerMessages || localController.signal.aborted) return false;
+      const steers = input.drainSteerMessages();
+      if (!steers || steers.length === 0) return false;
+      const steerParts: ContentPart[] = [];
+      for (const steer of steers) {
+        const prefix = steers.length > 1 ? '[用户中途引导]' : '[用户中途引导，请立即结合此最新指令调整后续操作]';
+        const body = `${prefix}\n${steer.text}`;
+        const builtParts = buildUserContent({ ...input, text: body, media: steer.media });
+        steerParts.push(...builtParts);
+      }
+      await appendEvent({
+        type: 'user_message',
+        turnId,
+        content: steerParts,
+        ts: Date.now(),
+      });
+      if (input.onSteerApplied) {
+        try {
+          await input.onSteerApplied(steers, step);
+        } catch (err) {
+          logger.warn(`onSteerApplied failed: ${String(err)}`);
+        }
+      }
+      emitActivity('thinking', { label: '已收到用户中途引导，正在调整执行方向' });
+      return true;
+    };
+
+    try {
+      for (let step = 1; step <= maxSteps; step += 1) {
+        steps = step;
+        if (localController.signal.aborted) {
+          status = 'aborted';
+          break;
+        }
+
+        emitActivity(step === 1 ? 'thinking' : 'thinking');
+        const ctx = this.deps.createToolContext({ turnId, step, input });
+        const systemPrompt = await this.deps.buildSystemPrompt({ input, ctx });
+        const events = await store.readSessionEvents(input.accountId, input.agentId, sessionId);
+
+        // Context assembly + shadow compaction.
+        const built = buildContext({
+          events,
+          systemPrompt,
+          contextWindow: 128000,
+        });
+        let messages = built.messages;
+        if (built.needsCompaction && this.deps.compactor) {
+          const compacted = await this.deps.compactor.compact({
+            events,
+            systemPrompt,
+            contextWindow: await this.contextWindowFor(input, modelOverride),
+            keepRecentTurns: 3,
+            summarize: async ({ messages: oldMessages }) => {
+              if (this.deps.summarize) return this.deps.summarize(oldMessages);
+              return oldMessages
+                .map((message) =>
+                  message.content
+                    .map((part) => (part.type === 'text' ? part.text : `[${part.type}]`))
+                    .join(' '),
+                )
+                .join('\n')
+                .slice(0, 4000);
+            },
+          });
+          messages = compacted.messages;
+          if (compacted.checkpoint) {
+            await appendEvent({
+              type: 'compaction_checkpoint',
+              summary: compacted.checkpoint.summary,
+              coveredUntilLine: compacted.checkpoint.coveredUntilLine,
+              estimatedTokens: compacted.checkpoint.estimatedTokens,
+              ts: Date.now(),
+            });
+            emitActivity('thinking', { label: '上下文超过窗口阈值，已生成压缩检查点' });
+          }
+        }
+
+        const toolDefs = this.deps.tools.toLlmToolDefinitions(ctx);
+        const assistantParts: ContentPart[] = [];
+        const toolCalls = new Map<number, AccumulatedToolCall>();
+        let thinkingBuffer = '';
+        let textBuffer = '';
+        let stopReason = 'end_turn';
+        let stepFailed: string | undefined;
+
+        for await (const routed of this.deps.router.streamWithFallback({
+          accountId: input.accountId,
+          agentId: input.agentId,
+          modelOverride: modelOverride || undefined,
+          systemPrompt,
+          messages,
+          tools: toolDefs,
+          thinkingLevel: thinkingLevel,
+          signal: localController.signal,
+          sessionId: sessionId,
+          onFailover: (info) => {
+            emitActivity('thinking', { label: '主模型限流或不可用，已自动切换备用模型' });
+            logger.warn(`LLM failover: ${info.from} -> ${info.to} (${info.reason})`);
+          },
+        })) {
+          lastModelId = routed.modelId || lastModelId;
+          const event = routed.event;
+          if (event.type === 'thinking_delta') {
+            thinkingBuffer += event.delta;
+            input.onStreamDelta?.({ turnId, channel: 'thinking', delta: event.delta });
+          } else if (event.type === 'text_delta') {
+            emitActivity('answering');
+            textBuffer += event.delta;
+            input.onStreamDelta?.({ turnId, channel: 'text', delta: event.delta });
+          } else if (event.type === 'tool_call_start') {
+            toolCalls.set(event.index, {
+              index: event.index,
+              id: event.id,
+              name: event.name,
+              argumentsJson: '',
+            });
+          } else if (event.type === 'tool_call_delta') {
+            const current = toolCalls.get(event.index);
+            if (current) current.argumentsJson += event.argumentsDelta;
+          } else if (event.type === 'tool_call_end') {
+            toolCalls.set(event.index, {
+              index: event.index,
+              id: event.id,
+              name: event.name,
+              argumentsJson: event.argumentsJson,
+            });
+          } else if (event.type === 'usage') {
+            usage.inputTokens += event.inputTokens;
+            usage.outputTokens += event.outputTokens;
+          } else if (event.type === 'done') {
+            stopReason = event.stopReason;
+            if (event.stopReason === 'error') stepFailed = event.error || '模型请求失败';
+          }
+        }
+
+        if (thinkingBuffer) {
+          assistantParts.push({ type: 'thinking', thinking: thinkingBuffer });
+        }
+        if (textBuffer) {
+          finalText = textBuffer;
+          assistantParts.push({ type: 'text', text: textBuffer });
+        }
+        const orderedCalls = Array.from(toolCalls.values()).sort((a, b) => a.index - b.index);
+        for (const call of orderedCalls) {
+          assistantParts.push({
+            type: 'tool_call',
+            id: call.id,
+            name: call.name,
+            argumentsJson: call.argumentsJson || '{}',
+          });
+        }
+
+        await appendEvent({
+          type: 'assistant_step',
+          turnId,
+          step,
+          content: assistantParts,
+          stopReason,
+          model: lastModelId,
+          usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+          ts: Date.now(),
+        });
+
+        if (stepFailed) {
+          status = localController.signal.aborted ? 'aborted' : 'failed';
+          errorMessage = stepFailed;
+          break;
+        }
+        if (stopReason === 'aborted') {
+          status = 'aborted';
+          break;
+        }
+        if (orderedCalls.length === 0) {
+          // Pre-Finish check: if the user sent mid-turn guidance while the model
+          // was writing its final reply, absorb it and run another step instead
+          // of dropping the steering instruction.
+          if (!localController.signal.aborted && step < maxSteps && (await consumeSteers(step))) {
+            continue;
+          }
+          status = stopReason === 'max_tokens' ? 'completed' : 'completed';
+          break;
+        }
+        if (step === maxSteps) {
+          status = 'max_steps_reached';
+          break;
+        }
+
+        // ---- tool phase ----
+        emitActivity('tool', { label: `执行 ${orderedCalls.length} 个工具调用` });
+        const results = await this.executeToolCalls({
+          calls: orderedCalls,
+          ctx,
+          input,
+          localSignal: localController.signal,
+          loopGuard,
+        });
+
+        for (const result of results) {
+          await appendEvent({
+            type: 'tool_result',
+            turnId,
+            step,
+            toolCallId: result.id,
+            toolName: result.name,
+            content: result.content,
+            isError: result.isError,
+            durationMs: result.durationMs,
+            ts: Date.now(),
+          });
+          for (const artifact of result.artifacts) {
+            if (!turnArtifacts.has(artifact.filePath)) turnArtifacts.set(artifact.filePath, artifact);
+          }
+        }
+
+        if (localController.signal.aborted) {
+          status = 'aborted';
+          break;
+        }
+
+        // Loop guard: 3 identical failing calls => nudge the model to change strategy.
+        const repeated = results.find((result) => {
+          const key = `${result.name}:${canonicalArgs(result.argumentsJson)}`;
+          const entry = loopGuard.get(key);
+          return result.isError && entry && entry.count >= 3;
+        });
+        if (repeated) {
+          await appendEvent({
+            type: 'user_message',
+            turnId,
+            content: [
+              {
+                type: 'text',
+                text: `[系统提示] 你已连续 3 次以完全相同的参数调用工具「${repeated.name}」并得到相同错误。请换一种思路（检查参数、改用 read_file 分段读取或如实向用户汇报失败原因），不要继续重复调用。`,
+              },
+            ],
+            ts: Date.now(),
+          });
+        }
+
+        // Pre-Next-Step check: inject any mid-turn user steering right after tool
+        // results so the model sees the updated guidance on its very next step.
+        await consumeSteers(step);
+      }
+    } catch (err) {
+      status = 'failed';
+      errorMessage = err instanceof Error ? err.message : String(err);
+      logger.error(`Turn ${turnId} failed: ${errorMessage}`);
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abortExternal);
+    }
+
+    if (localController.signal.aborted && status !== 'aborted' && status !== 'failed') {
+      status = 'aborted';
+    }
+
+    await appendEvent({
+      type: 'turn_end',
+      turnId,
+      status,
+      error: errorMessage,
+      ts: Date.now(),
+    });
+    await store.recordUsage(input.accountId, input.agentId, usage);
+
+    if (input.onDeliverMessage) {
+      const attachments = [...turnArtifacts.values()].map((artifact) => ({
+        type: artifact.type,
+        fileName: artifact.fileName,
+        filePath: artifact.filePath,
+        durationMs: artifact.durationMs,
+        caption: artifact.caption,
+      }));
+      const deliverable: DeliveredMessage =
+        finalText.trim().length > 0 || attachments.length > 0
+          ? {
+              text:
+                attachments.length > 0
+                  ? stripArtifactLinks(finalText, attachments.map((a) => a.filePath))
+                  : finalText,
+              attachments: attachments.length > 0 ? attachments : undefined,
+              kind: 'final',
+            }
+          : {
+              text:
+                status === 'failed'
+                  ? `抱歉，本次执行失败：${errorMessage || '未知错误'}`
+                  : status === 'aborted'
+                    ? '已停止生成。'
+                    : status === 'max_steps_reached'
+                      ? '已达到最大执行步数，任务可能尚未完成，请补充指令后继续。'
+                      : '任务已处理完成。',
+              kind: 'final',
+            };
+      try {
+        await input.onDeliverMessage(deliverable);
+      } catch (err) {
+        logger.error(`Failed to deliver turn result: ${String(err)}`);
+      }
+    }
+
+    emitActivity(
+      status === 'failed' ? 'failed' : status === 'aborted' ? 'idle' : 'succeeded',
+      status === 'failed' ? { label: errorMessage } : undefined,
+    );
+
+    return {
+      turnId,
+      sessionId,
+      status,
+      finalText,
+      steps,
+      usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+      error: errorMessage,
+      modelId: lastModelId,
+    };
+  }
+
+  private async contextWindowFor(input: TurnInput, modelOverride: string): Promise<number> {
+    try {
+      const { resolveModelChain, resolveModelTarget } = await import('../llm/model-registry.js');
+      const chain = await resolveModelChain({
+        accountId: input.accountId,
+        agentId: input.agentId,
+        override: modelOverride || undefined,
+      });
+      const target = chain.length > 0 ? await resolveModelTarget(chain[0]) : null;
+      return target?.model.contextWindow || 128000;
+    } catch {
+      return 128000;
+    }
+  }
+
+  private async executeToolCalls(params: {
+    calls: AccumulatedToolCall[];
+    ctx: ToolExecutionContext;
+    input: TurnInput;
+    localSignal: AbortSignal;
+    loopGuard: Map<string, { count: number; lastError: boolean }>;
+  }): Promise<
+    Array<{
+      id: string;
+      name: string;
+      content: string;
+      isError: boolean;
+      durationMs: number;
+      argumentsJson: string;
+      artifacts: ToolArtifact[];
+    }>
+  > {
+    const { calls, ctx, localSignal, loopGuard } = params;
+    const concurrency = Math.max(1, this.deps.concurrency ?? getToolConcurrency());
+    const results: Array<{
+      id: string;
+      name: string;
+      content: string;
+      isError: boolean;
+      durationMs: number;
+      argumentsJson: string;
+      artifacts: ToolArtifact[];
+    }> = new Array(calls.length);
+
+    const runOne = async (call: AccumulatedToolCall, index: number): Promise<void> => {
+      const startedAt = Date.now();
+      let result: ToolExecResult;
+      if (localSignal.aborted) {
+        result = {
+          ok: false,
+          content: JSON.stringify({ ok: false, error: '已取消执行' }),
+          isError: true,
+          error: '已取消执行',
+        };
+      } else {
+        try {
+          const execute = () =>
+            this.deps.toolExecutor.execute({
+              toolName: call.name,
+              argumentsJson: call.argumentsJson || '{}',
+              ctx: { ...ctx, step: ctx.step, signal: localSignal },
+            });
+          result = WORKSPACE_WRITE_TOOLS.has(call.name)
+            ? await sharedMutex.runExclusive(workspaceLockKey(ctx.agentId), execute, {
+                label: '智能体工作区',
+                timeoutMs: 60_000,
+              })
+            : await execute();
+        } catch (err) {
+          result = {
+            ok: false,
+            content: JSON.stringify({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+            isError: true,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      const content = truncateToolOutput(result.content, this.deps.maxToolOutputBytes);
+      const isError = Boolean(result.isError || !result.ok);
+      const key = `${call.name}:${canonicalArgs(call.argumentsJson)}`;
+      const entry = loopGuard.get(key);
+      if (entry) {
+        entry.count += 1;
+        entry.lastError = isError;
+      } else {
+        loopGuard.set(key, { count: 1, lastError: isError });
+      }
+      results[index] = {
+        id: call.id,
+        name: call.name,
+        content,
+        isError,
+        durationMs: Date.now() - startedAt,
+        argumentsJson: call.argumentsJson,
+        // Artifacts are only meaningful for successful calls; a failed tool must
+        // not leave half-written files in the user's chat.
+        artifacts: isError ? [] : result.artifacts ?? [],
+      };
+    };
+
+    const serialIndices: number[] = [];
+    const parallelIndices: number[] = [];
+    calls.forEach((call, index) => {
+      const tool = this.deps.tools.get?.(call.name);
+      if (tool?.concurrency === 'serial') serialIndices.push(index);
+      else parallelIndices.push(index);
+    });
+
+    for (const index of serialIndices) {
+      await runOne(calls[index], index);
+    }
+
+    for (let i = 0; i < parallelIndices.length; i += concurrency) {
+      const batch = parallelIndices.slice(i, i + concurrency);
+      await Promise.all(batch.map((index) => runOne(calls[index], index)));
+      if (localSignal.aborted) break;
+    }
+
+    return results.filter(Boolean);
+  }
+}
+
+/**
+ * When a tool already delivered a file as its own chat message, drop the
+ * matching Markdown link / bare path from the text bubble. Without this the
+ * user sees the voice bubble *and* a second, link-rendered player for the same
+ * file — the exact duplication a dedicated attachment is meant to remove.
+ */
+function stripArtifactLinks(text: string, filePaths: string[]): string {
+  if (!text || filePaths.length === 0) return text;
+  let out = text;
+  for (const filePath of filePaths) {
+    const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // `[label](path)` / `![alt](path)`, with optional angle brackets.
+    out = out.replace(new RegExp(`!?\\[[^\\]]*\\]\\(\\s*<?${escaped}>?\\s*\\)`, 'g'), '');
+    // `[label]: path` reference style
+    out = out.replace(new RegExp(`^\\s*!?\\[[^\\]]*\\]:\\s*<?${escaped}>?\\s*$`, 'gm'), '');
+    // A bare path, optionally wrapped in angle brackets or backticks.
+    out = out.replace(new RegExp('`?<?' + escaped + '>?`?', 'g'), '');
+  }
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}

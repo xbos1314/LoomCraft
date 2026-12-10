@@ -1,0 +1,24 @@
+{
+	"schemaVersion": 1,
+	"version": 2,
+	"id": "default",
+  "displayName": "默认宠物",
+  "facing": "left",
+  "canvas": { "width": 192, "height": 208 },
+  "defaultState": "idle",
+  "states": {
+    "idle": { "loop": true, "frames": [{ "src": "idle/01.png", "duration": 360 }, { "src": "idle/02.png", "duration": 160 }, { "src": "idle/03.png", "duration": 160 }, { "src": "idle/04.png", "duration": 200 }, { "src": "idle/05.png", "duration": 200 }, { "src": "idle/06.png", "duration": 440 }] },
+    "thinking": { "loop": true, "frames": [{ "src": "thinking/01.png", "duration": 180 }, { "src": "thinking/02.png", "duration": 180 }, { "src": "thinking/03.png", "duration": 180 }, { "src": "thinking/04.png", "duration": 180 }, { "src": "thinking/05.png", "duration": 180 }, { "src": "thinking/06.png", "duration": 330 }] },
+    "reading": { "loop": true, "frames": [{ "src": "reading/01.png", "duration": 220 }, { "src": "reading/02.png", "duration": 220 }, { "src": "reading/03.png", "duration": 220 }, { "src": "reading/04.png", "duration": 220 }, { "src": "reading/05.png", "duration": 220 }, { "src": "reading/06.png", "duration": 420 }] },
+    "editing": { "loop": true, "frames": [{ "src": "editing/01.png", "duration": 180 }, { "src": "editing/02.png", "duration": 180 }, { "src": "editing/03.png", "duration": 180 }, { "src": "editing/04.png", "duration": 180 }, { "src": "editing/05.png", "duration": 180 }, { "src": "editing/06.png", "duration": 330 }] },
+    "viewing-image": { "loop": true, "frames": [{ "src": "viewing-image/01.png", "duration": 220 }, { "src": "viewing-image/02.png", "duration": 220 }, { "src": "viewing-image/03.png", "duration": 220 }, { "src": "viewing-image/04.png", "duration": 220 }, { "src": "viewing-image/05.png", "duration": 220 }, { "src": "viewing-image/06.png", "duration": 420 }] },
+    "command": { "loop": true, "frames": [{ "src": "command/01.png", "duration": 180 }, { "src": "command/02.png", "duration": 180 }, { "src": "command/03.png", "duration": 180 }, { "src": "command/04.png", "duration": 180 }, { "src": "command/05.png", "duration": 180 }, { "src": "command/06.png", "duration": 330 }] },
+    "waiting-approval": { "loop": true, "frames": [{ "src": "waiting-approval/01.png", "duration": 220 }, { "src": "waiting-approval/02.png", "duration": 220 }, { "src": "waiting-approval/03.png", "duration": 220 }, { "src": "waiting-approval/04.png", "duration": 220 }, { "src": "waiting-approval/05.png", "duration": 220 }, { "src": "waiting-approval/06.png", "duration": 390 }] },
+    "reviewing": { "loop": true, "frames": [{ "src": "reviewing/01.png", "duration": 220 }, { "src": "reviewing/02.png", "duration": 220 }, { "src": "reviewing/03.png", "duration": 220 }, { "src": "reviewing/04.png", "duration": 220 }, { "src": "reviewing/05.png", "duration": 220 }, { "src": "reviewing/06.png", "duration": 420 }] },
+    "success": { "loop": false, "repeat": 2, "next": "idle", "frames": [{ "src": "interact/01.png", "duration": 210 }, { "src": "interact/02.png", "duration": 210 }, { "src": "interact/03.png", "duration": 210 }, { "src": "interact/04.png", "duration": 420 }] },
+    "failure": { "loop": false, "repeat": 2, "next": "idle", "frames": [{ "src": "failure/01.png", "duration": 210 }, { "src": "failure/02.png", "duration": 210 }, { "src": "failure/03.png", "duration": 210 }, { "src": "failure/04.png", "duration": 210 }, { "src": "failure/05.png", "duration": 210 }, { "src": "failure/06.png", "duration": 210 }, { "src": "failure/07.png", "duration": 210 }, { "src": "failure/08.png", "duration": 360 }] },
+    "interact": { "loop": false, "next": "idle", "frames": [{ "src": "success/01.png", "duration": 210 }, { "src": "success/02.png", "duration": 210 }, { "src": "success/03.png", "duration": 210 }, { "src": "success/04.png", "duration": 210 }, { "src": "success/05.png", "duration": 420 }] },
+    "drag-left": { "loop": true, "frames": [{ "src": "drag-left/01.png", "duration": 160 }, { "src": "drag-left/02.png", "duration": 160 }, { "src": "drag-left/03.png", "duration": 160 }, { "src": "drag-left/04.png", "duration": 160 }, { "src": "drag-left/05.png", "duration": 160 }, { "src": "drag-left/06.png", "duration": 160 }, { "src": "drag-left/07.png", "duration": 160 }, { "src": "drag-left/08.png", "duration": 300 }] },
+    "drag-right": { "loop": true, "frames": [{ "src": "drag-right/01.png", "duration": 160 }, { "src": "drag-right/02.png", "duration": 160 }, { "src": "drag-right/03.png", "duration": 160 }, { "src": "drag-right/04.png", "duration": 160 }, { "src": "drag-right/05.png", "duration": 160 }, { "src": "drag-right/06.png", "duration": 160 }, { "src": "drag-right/07.png", "duration": 160 }, { "src": "drag-right/08.png", "duration": 300 }] }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "loomcraft",
+  "version": "0.1.0",
+  "description": "LoomCraft — standalone multi-tenant AI agent creation platform (HTTP + WebSocket + Web Console)",
+  "license": "MIT",
+  "author": "LoomCraft Contributors",
+  "type": "module",
+  "bin": {
+    "loomcraft-account": "./bin/loomcraft-account.js"
+  },
+  "files": [
+    "assets/",
+    "src/",
+    "bin/",
+    "!src/**/*.test.ts",
+    "!src/**/node_modules/",
+    "README.md",
+    "skills/"
+  ],
+  "scripts": {
+    "test": "vitest run --coverage",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/standalone.js",
+    "dev": "tsx watch src/standalone.ts",
+    "build:all": "npm run build && npm --prefix web run build",
+    "prepublishOnly": "npm run typecheck && npm run build"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@mariozechner/pi-ai": "^0.73.1",
+    "@sinclair/typebox": "^0.34.0",
+    "argon2": "^0.44.0",
+    "axios": "^1.14.0",
+    "docx": "^9.16.2",
+    "dotenv": "^17.4.2",
+    "echarts": "^6.1.0",
+    "form-data": "^4.0.5",
+    "marked": "^18.4.0",
+    "sql.js": "^1.14.1",
+    "ws": "^8.18.0",
+    "xlsx": "^0.18.5",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "@vitest/coverage-v8": "^3.1.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0",
+    "tsx": "^4.19.0"
+  }
+}

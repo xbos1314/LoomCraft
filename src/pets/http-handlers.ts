@@ -1,0 +1,11 @@
+import http from "node:http";
+import fs from "node:fs/promises";
+import * as pets from "./manager.js";
+import { parseBody, requireAuth, sendJson } from "../http/server.js";
+import type { ParsedUrl, RequestContext } from "../http/server.js";
+
+function segment(pathname: string, index: number): string { return decodeURIComponent(pathname.split("/").filter(Boolean)[index] ?? ""); }
+export async function handlePetsList(res: http.ServerResponse, _req: http.IncomingMessage, ctx: RequestContext): Promise<void> { const auth = requireAuth(ctx); sendJson(res, 200, { pets: await pets.listPets(auth.accountId), selected_pet_id: await pets.getSelectedPet(auth.accountId), default_pet_id: null }); }
+export async function handlePetSelection(res: http.ServerResponse, req: http.IncomingMessage, ctx: RequestContext): Promise<void> { const auth = requireAuth(ctx); const body = await parseBody<{ pet_id?: unknown }>(req); const petId = body.pet_id === null || body.pet_id === undefined ? null : String(body.pet_id); try { await pets.selectPet(auth.accountId, petId); sendJson(res, 200, { selected_pet_id: petId }); } catch (err) { sendJson(res, 404, { error: err instanceof Error ? err.message : "宠物不存在" }); } }
+export async function handlePetManifest(res: http.ServerResponse, _req: http.IncomingMessage, parsedUrl: ParsedUrl, ctx: RequestContext): Promise<void> { const auth = requireAuth(ctx); try { sendJson(res, 200, await pets.getPetManifest(auth.accountId, segment(parsedUrl.pathname, 1))); } catch (err) { sendJson(res, 404, { error: err instanceof Error ? err.message : "宠物不存在" }); } }
+export async function handlePetAsset(res: http.ServerResponse, _req: http.IncomingMessage, parsedUrl: ParsedUrl): Promise<void> { const asset = await pets.getPublicAsset(segment(parsedUrl.pathname, 2)); if (!asset) { sendJson(res, 404, { error: "Pet asset not found" }); return; } try { const bytes = await fs.readFile(asset.filePath); res.setHeader("Content-Type", asset.contentType); res.setHeader("Cache-Control", "public, max-age=86400, must-revalidate"); res.setHeader("X-Content-Type-Options", "nosniff"); res.setHeader("Content-Length", bytes.length); res.end(bytes); } catch { sendJson(res, 404, { error: "Pet asset not found" }); } }
