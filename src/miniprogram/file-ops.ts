@@ -3,6 +3,11 @@ import path from 'node:path';
 import * as miniprogramDB from '../db/miniprograms.js';
 import { getMiniprogramProjectPaths } from './storage.js';
 import { assertPathWithin, PathSandboxError } from '../engine/tools/path-guard.js';
+import {
+  normalizeProjectRelPath,
+  projectDenyReason,
+  type ProjectPathMode,
+} from './project-path-policy.js';
 
 /**
  * Managed project file operations (doc 04 §3.2).
@@ -10,6 +15,9 @@ import { assertPathWithin, PathSandboxError } from '../engine/tools/path-guard.j
  * These replace the host's unrestricted `read/write/edit` tools: paths are
  * whitelisted per project, ownership is verified, and core build config files are
  * read-only for non-super-admins.
+ *
+ * The allowlist itself lives in `project-path-policy.ts` so the source viewer and
+ * the agent cannot disagree about the same path.
  */
 
 export interface ProjectFileContext {
@@ -24,36 +32,10 @@ export interface FileOpResult {
   [key: string]: unknown;
 }
 
-const READ_PREFIXES = ['app/', 'server/', 'README.md'];
-const WRITE_PREFIXES = ['app/src/', 'app/public/', 'app/index.html', 'server/'];
-const HARD_DENY_FOR_ALL = [
-  'data/',
-  'releases/',
-  'node_modules/',
-  'dist/',
-  '.git/',
-  '.env',
-];
-const ADMIN_ONLY_PATHS = ['app/vite.config.js', 'app/vite.config.ts', 'app/vite.config.mjs', 'app/package.json'];
-
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_BATCH_FILES = 20;
 const MAX_BATCH_BYTES = 1024 * 1024;
-
-function normalizeRelPath(raw: string): string {
-  const value = String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!value) throw new PathSandboxError('path 不能为空');
-  if (value.startsWith('/')) throw new PathSandboxError('path 必须是项目内相对路径');
-  if (value.includes('\0')) throw new PathSandboxError('path 包含非法字符');
-  return value;
-}
-
-function matchesPrefix(relPath: string, prefixes: readonly string[]): boolean {
-  return prefixes.some((prefix) =>
-    prefix.endsWith('/') ? relPath.startsWith(prefix) : relPath === prefix || relPath.startsWith(`${prefix}/`),
-  );
-}
 
 async function resolveProject(appId: string, ctx: ProjectFileContext) {
   if (!appId || !appId.trim()) {
@@ -67,26 +49,8 @@ async function resolveProject(appId: string, ctx: ProjectFileContext) {
   return { ok: true as const, project, paths: getMiniprogramProjectPaths(project.appId) };
 }
 
-function denyReason(relPath: string, ctx: ProjectFileContext, mode: 'read' | 'write' | 'delete'): string | null {
-  if (matchesPrefix(relPath, HARD_DENY_FOR_ALL)) {
-    return `禁止访问项目保留目录：${relPath}`;
-  }
-  if (ADMIN_ONLY_PATHS.includes(relPath) && !ctx.isSuperAdmin && mode !== 'read') {
-    return `非管理员禁止改写构建配置：${relPath}（如需新增依赖请联系管理员在共享依赖池中审核放行）`;
-  }
-  if (mode === 'read') {
-    if (!matchesPrefix(relPath, READ_PREFIXES)) {
-      return `仅允许读取 app/**、server/** 与 README.md：${relPath}`;
-    }
-    return null;
-  }
-  if (matchesPrefix(relPath, ['app/vite.config.js', 'app/vite.config.ts']) && !ctx.isSuperAdmin) {
-    return `非管理员禁止改写构建配置：${relPath}`;
-  }
-  if (!matchesPrefix(relPath, WRITE_PREFIXES)) {
-    return `仅允许写入 app/src/**、app/public/**、app/index.html 与 server/**：${relPath}`;
-  }
-  return null;
+function denyReason(relPath: string, ctx: ProjectFileContext, mode: ProjectPathMode): string | null {
+  return projectDenyReason(relPath, { isSuperAdmin: ctx.isSuperAdmin }, mode);
 }
 
 function safeJoin(
@@ -114,7 +78,7 @@ export async function readProjectFile(
   if (!resolved.ok) return { ok: false, error: resolved.error };
   let relPath: string;
   try {
-    relPath = normalizeRelPath(relPathRaw);
+    relPath = normalizeProjectRelPath(relPathRaw);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -157,7 +121,7 @@ export async function writeProjectFile(
   if (!resolved.ok) return { ok: false, error: resolved.error };
   let relPath: string;
   try {
-    relPath = normalizeRelPath(relPathRaw);
+    relPath = normalizeProjectRelPath(relPathRaw);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -196,7 +160,7 @@ export async function editProjectFile(
   if (!resolved.ok) return { ok: false, error: resolved.error };
   let relPath: string;
   try {
-    relPath = normalizeRelPath(relPathRaw);
+    relPath = normalizeProjectRelPath(relPathRaw);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -237,7 +201,7 @@ export async function deleteProjectFile(
   if (!resolved.ok) return { ok: false, error: resolved.error };
   let relPath: string;
   try {
-    relPath = normalizeRelPath(relPathRaw);
+    relPath = normalizeProjectRelPath(relPathRaw);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

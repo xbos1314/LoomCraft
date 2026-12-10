@@ -294,6 +294,7 @@ export async function handleMiniprogramProjectFiles(
     if (req.method === 'GET') {
       const filePath = parsedUrl.searchParams.get('path')?.trim();
       if (filePath) {
+        // 读取策略与身份无关（只有写入才区分超管），不必为每次点开文件多查一次账号资料。
         sendOk(res, readProjectTextFile(appId, filePath));
         return;
       }
@@ -314,13 +315,25 @@ export async function handleMiniprogramProjectFiles(
         sendJson(res, 400, { code: 4001, error: 'content must be a string' });
         return;
       }
-      sendOk(res, writeProjectTextFile(appId, filePath, body.content));
+      // 面板与智能体工具共用同一套路径策略，超管身份决定能否改写构建配置。
+      const profile = await getUserAuthProfile(authCtx.accountId);
+      sendOk(
+        res,
+        writeProjectTextFile(appId, filePath, body.content, {
+          isSuperAdmin: Boolean(profile?.isSuperAdmin),
+        }),
+      );
       return;
     }
 
     sendJson(res, 405, { code: 4050, error: 'Method not allowed' });
   } catch (error: any) {
     const message = error?.message || 'Project file request failed';
+    if (error?.code === 'PROJECT_PATH_DENIED') {
+      // 路径策略拒绝是「不允许」而不是服务端故障，直接回 403 并带上可读原因。
+      sendJson(res, 403, { code: 4030, error: message });
+      return;
+    }
     if (
       message.startsWith('File not found:') ||
       message.startsWith('Miniprogram not found:')

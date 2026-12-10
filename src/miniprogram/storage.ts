@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { resolveLoomCraftDataDir } from '../config/env.js';
+import { projectDenyReason, ProjectPathDeniedError } from './project-path-policy.js';
 
 const ROOT_DIR = path.join(resolveLoomCraftDataDir(), 'miniprogram');
 
@@ -1324,6 +1325,23 @@ const BLOCKED_DIR_NAMES = new Set([
 
 const MAX_EDITABLE_FILE_SIZE = 1024 * 1024;
 
+/**
+ * 源码速览面板与智能体工具共用同一套路径策略（`project-path-policy.ts`）。
+ * 否则会出现「面板能打开 docs/api.md、智能体却被告知禁止访问」的口径分裂。
+ */
+export interface ProjectPathAccessContext {
+  isSuperAdmin: boolean;
+}
+
+function assertProjectPathAllowed(
+  relPath: string,
+  access: ProjectPathAccessContext,
+  mode: 'read' | 'write',
+): void {
+  const reason = projectDenyReason(relPath, access, mode);
+  if (reason) throw new ProjectPathDeniedError(reason);
+}
+
 function normalizeProjectRelativePath(filePath: string): string {
   const normalized = path.posix.normalize(filePath.trim().replace(/\\/g, '/'));
   if (!normalized || normalized === '.' || normalized === '/') {
@@ -1414,8 +1432,13 @@ export function getProjectFileTree(appId: string): ProjectFileTreeNode[] {
   return buildProjectTree(appId, getMiniprogramProjectDir(appId), '');
 }
 
-export function readProjectTextFile(appId: string, filePath: string): ProjectTextFile {
+export function readProjectTextFile(
+  appId: string,
+  filePath: string,
+  access: ProjectPathAccessContext = { isSuperAdmin: false },
+): ProjectTextFile {
   const normalizedPath = normalizeProjectRelativePath(filePath);
+  assertProjectPathAllowed(normalizedPath, access, 'read');
   const resolvedPath = resolveProjectFilePath(appId, normalizedPath);
   if (!fs.existsSync(resolvedPath)) {
     throw new Error(`File not found: ${normalizedPath}`);
@@ -1443,8 +1466,10 @@ export function writeProjectTextFile(
   appId: string,
   filePath: string,
   content: string,
+  access: ProjectPathAccessContext = { isSuperAdmin: false },
 ): ProjectTextFile {
   const normalizedPath = normalizeProjectRelativePath(filePath);
+  assertProjectPathAllowed(normalizedPath, access, 'write');
   const resolvedPath = resolveProjectFilePath(appId, normalizedPath);
   const existing = fs.existsSync(resolvedPath) ? fs.statSync(resolvedPath) : null;
   if (existing && !existing.isFile()) {
@@ -1452,5 +1477,5 @@ export function writeProjectTextFile(
   }
   ensureDir(path.dirname(resolvedPath));
   fs.writeFileSync(resolvedPath, content, 'utf8');
-  return readProjectTextFile(appId, normalizedPath);
+  return readProjectTextFile(appId, normalizedPath, access);
 }
