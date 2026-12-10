@@ -1,4 +1,5 @@
 import { loadLoomCraftEnv, getServerPort, resolveLoomCraftDataDir } from './config/env.js';
+import { describeLoginCaptchaPolicy } from './auth/captcha-policy.js';
 import { initStandaloneRuntime, shutdownStandaloneRuntime } from './engine/bootstrap.js';
 import { startHttpServer, stopHttpServer } from './http/server.js';
 import { startChatClawWsServer, stopChatClawWsServer } from './websocket/server.js';
@@ -17,6 +18,16 @@ loadLoomCraftEnv();
 async function main(): Promise<void> {
   const port = getServerPort();
   logger.info(`LoomCraft data dir: ${resolveLoomCraftDataDir()}`);
+
+  // Announce the login protection posture: "why can I not log in" is otherwise
+  // impossible to diagnose from the console after an upgrade.
+  const loginPolicy = describeLoginCaptchaPolicy();
+  if (loginPolicy.mode === 'off') {
+    logger.warn(loginPolicy.summary);
+  } else {
+    logger.info(loginPolicy.summary);
+  }
+  for (const hint of loginPolicy.hints) logger.info(`  note: ${hint}`);
 
   await initStandaloneRuntime();
 

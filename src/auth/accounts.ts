@@ -112,6 +112,31 @@ export async function verifyPassword(password: string, passwordHash: string): Pr
   return argon2.verify(passwordHash, password);
 }
 
+/**
+ * A throwaway hash, generated once with the same parameters as a real password
+ * hash, so a login attempt for a non-existent user costs the same as a wrong
+ * password. Without it the missing-user path returns immediately while the
+ * wrong-password path spends tens of milliseconds in argon2 — a timing oracle
+ * that reveals which usernames exist, which no rate limit can hide.
+ */
+let dummyHashPromise: Promise<string> | null = null;
+
+function getDummyHash(): Promise<string> {
+  if (!dummyHashPromise) {
+    dummyHashPromise = argon2.hash(crypto.randomBytes(32).toString("hex"));
+  }
+  return dummyHashPromise;
+}
+
+// Warm it at load time: generating the hash on the first unknown-user attempt
+// would make that one request slower than a wrong-password attempt, which is the
+// same timing signal this is meant to remove.
+void getDummyHash().catch(() => {
+  // A failure here only costs timing uniformity, never correctness: the next
+  // attempt regenerates it.
+  dummyHashPromise = null;
+});
+
 /** Persist account data */
 export function saveChatClawAccount(data: ChatClawAccountData): void {
   const dir = resolveAccountsDir();
@@ -187,6 +212,9 @@ export async function authenticateUser(username: string, password: string): Prom
   const account = findAccountByUsername(username);
 
   if (!account) {
+    // Burn the same argon2 cost as a real check before reporting failure, so
+    // response timing does not distinguish "no such user" from "wrong password".
+    await verifyPassword(password, await getDummyHash());
     return null;
   }
 

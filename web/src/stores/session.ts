@@ -250,8 +250,12 @@ export async function loadSessionProfile(options: { strict?: boolean; token?: st
   }
 }
 
-export async function loginWithPassword(username: string, password: string): Promise<void> {
-  const res = await api.login(username, password);
+export async function loginWithPassword(
+  username: string,
+  password: string,
+  captcha?: string,
+): Promise<void> {
+  const res = await api.login(username, password, captcha);
   const token = String(res?.token || '').trim();
   if (!token) {
     throw new Error('服务端未返回有效登录凭证，请稍后重试');

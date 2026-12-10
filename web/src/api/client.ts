@@ -59,10 +59,15 @@ export async function apiRequest<T = any>(
   }
 
   if (!resp.ok) {
+    // Carry the status so callers can tell "rate limited, wait" from "broken".
+    const err = Object.assign(new Error(json?.error || `请求失败 (${resp.status})`), {
+      status: resp.status,
+      retryAfter: typeof json?.retry_after === 'number' ? json.retry_after : undefined,
+    });
     if (resp.status === 401 && !options.skipAuth && token && getStoredToken() === token) {
       setStoredToken('');
     }
-    throw new Error(json?.error || `请求失败 (${resp.status})`);
+    throw err;
   }
 
   if (json && typeof json === 'object' && 'code' in json) {
@@ -88,8 +93,39 @@ export function sessionList(res: any): any[] {
 
 export const api = {
   // Auth
-  login: (username: string, password: string) =>
-    apiRequest<any>('/auth', { method: 'POST', body: { username, password }, skipAuth: true }),
+  captchaConfig: () =>
+    apiRequest<{
+      mode: 'off' | 'slider';
+      width?: number;
+      height?: number;
+      piece?: number;
+      max_x?: number;
+      tolerance?: number;
+    }>('/auth/captcha/config', { skipAuth: true }),
+  /** Slider challenge: a background image, a piece image, and the token that pins the answer. */
+  captchaChallenge: () =>
+    apiRequest<{
+      mode: 'slider';
+      background: string;
+      piece_image: string;
+      piece_y: number;
+      token: string;
+      expires_at: number;
+      width: number;
+      height: number;
+      piece: number;
+      piece_pad: number;
+      piece_image_width: number;
+      piece_image_height: number;
+      max_x: number;
+      tolerance: number;
+    }>('/auth/captcha', { skipAuth: true }),
+  login: (username: string, password: string, captcha?: string) =>
+    apiRequest<any>('/auth', {
+      method: 'POST',
+      body: captcha ? { username, password, captcha } : { username, password },
+      skipAuth: true,
+    }),
   logout: () => apiRequest<any>('/auth/logout', { method: 'POST' }),
   me: (tokenOverride?: string) => apiRequest<any>('/api/auth/me', { tokenOverride }),
 

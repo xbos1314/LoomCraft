@@ -63,7 +63,27 @@
 路径与字段是稳定契约，控制台与 `loomcraft-ui` 都依赖它们。
 
 ### 3.1 认证与账号
-`POST /auth/login`、`POST /auth/register`、`GET /auth/me`、`POST /auth/logout`、`POST /users/avatar`、`GET /users/info`
+`POST /auth`、`POST /auth/logout`、`GET /api/auth/me`、`POST /users/avatar`、`GET /users/info`
+
+登录防人机（默认启用，`LOOMCRAFT_CAPTCHA_MODE` 默认 `slider`；可设 `off`）：
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /auth/captcha/config` | 返回当前模式：启用时给出画布尺寸与容差，`off` 时只返回 `{ mode: "off" }` |
+| `GET /auth/captcha` | 签发一次挑战：`{ mode, background, piece_image, piece_y, piece_pad, piece_image_width, piece_image_height, token, width, height, piece, max_x, tolerance }`（两张 PNG data URL + HMAC 签名票据，5 分钟有效、一次性消费；拼图块图片含透明边距，前端按 `piece_pad` 回退定位）；按客户端 IP 令牌桶限流（默认 30 次/分钟），超限 `429 CAPTCHA_RATE_LIMITED` + `Retry-After` |
+| `POST /auth` | 请求体可带 `captcha`：base64 的 `{token, x, duration, points}` |
+
+`POST /auth` 的校验顺序固定为**失败限流 → 人机验证 → 账密比对**。三点约定：
+
+1. **一次性票据**：挑战校验通过后立即作废（早于密码比对），否则解一次谜题就能重放试 N 个密码。因此登录失败后前端必须重新取挑战。
+2. **限流键为 `IP` 与 `(IP, 用户名)`**，不按用户名单独计数——否则任何人几条错误密码即可定向锁死已知账号。锁定时长按 `lockMs × 2^超出次数` 递增，封顶 24 小时；登录成功清零。衰减窗口为 `max(2 × lockMs, 1h)`，**必须长于单次锁定**——若等于锁定周期，解锁那一刻 `now - lastAt` 正好满足重置条件，计数每轮归零，指数递增形同虚设（这是首版的实现缺陷）。默认配置下的稳态是：攻击者最多锁到 1 小时，之后等待解锁的时间本身超过衰减窗口，只能从头再来。客户端 IP 由 `resolveClientIp()`（`src/auth/client-ip.ts`）解析：`TRUST_PROXY=1` 时优先 `X-Real-IP`（覆盖写入，不可伪造），其次取 `X-Forwarded-For` **最右**一跳（`$proxy_add_x_forwarded_for` 下最左值由客户端提供），解析失败则回落 socket 对端，避免垃圾头变成无限计数桶。
+3. **人机验证失败不计入失败次数**（它不是密码猜测），只返回 `code: "CAPTCHA_FAILED"` 与 `reason`；账号密码失败返回 `INVALID_CREDENTIALS` 并带 `attempts_remaining`，超阈值返回 `429 LOGIN_THROTTLED` 与 `Retry-After`。`authenticateUser` 在**用户名不存在时也执行一次等成本的 argon2 校验**（加载时预热的 dummy hash），否则「立即返回 vs 数十毫秒」的差异足以用响应耗时批量枚举账号，而限流只能限次数、抹不平耗时。
+
+人机验证对**所有客户端一视同仁**：`LOOMCRAFT_CAPTCHA_MODE` 启用后，每次登录都要提交挑战。前端也不预加载拼图——点击「登录」后才弹窗取题，拖动拼图块或下方滑块，松手即自动提交。
+
+签发端点的令牌桶（`src/auth/issue-rate-limit.ts`）只解决**存量与带宽**，不解决人机识别：实测签发一次约 10 ms / 29 KB（两次 PNG 渲染：一次场景底图，一次裁成拼图块），单机 CPU 打不满，它的作用是阻止单个客户端刷满 `pending` 表（`MAX_PENDING = 2000`，FIFO 淘汰会挤掉别人正在解的题）。分布式刷仍可绕开——那个面靠上限兜底，不靠速率。
+
+挑战由 `src/auth/slider-captcha.ts` 生成：服务端程序化绘制场景（固定种子 PRNG），随机挖出缺口并给出一块内容取自该缺口的拼图块，两张图都经 `@resvg/resvg-js` 栅格化为 PNG 后以 data URL 返回（该依赖为可选，缺预编译二进制时回落内联 SVG 并告警）。拼图块的做法是**先把场景渲染成一张底图，再把它作为单个 `<image>` 放进裁剪组**：`@resvg/resvg-js` 在裁剪组里遇到「实际几何与裁剪区完全不相交」的形状时会 `unwrap()` 失败并 abort 整个进程，而一张覆盖画布的 image 永远不会命中这个缺陷。轮廓靠裁剪得到，不是把矩形画满再描边——后者会让圆形凸起两侧的角落变成不透明。**缺口位置只存在服务端内存**（`src/auth/nonce-store.ts` 的 `pending` 表，键为 nonce），token 的 payload 只有 `{v, p, k, n, e}`——签名不是加密，base64 可逆，因此票据里不放任何需要保密的字段。**它的安全边界需要如实理解**：返回的是像素，缺口位置只体现在颜色里，脚本要拿到答案得先解码 PNG 再做图像处理——栅格化不是加密，缺口仍肉眼可见，它只是拿掉了可读的结构；轨迹校验（采样点数量、耗时、单步跨度）中每个值都由客户端提供，只是对朴素脚本的减速带，不是防御。真正的防线仍是「位置容差 + 一次性票据 + 失败限流」。反代部署需设 `LOOMCRAFT_TRUST_PROXY=1`，且代理侧应覆盖式写入 `X-Forwarded-For`（`$remote_addr`），否则限流会把所有公网用户算成同一个 IP。运维细节见 README 的「登录防护」章节。
 
 ### 3.2 智能体与模型
 - `GET /agents`、`GET /agent/models?agent_id=...`

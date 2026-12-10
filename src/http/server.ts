@@ -15,7 +15,12 @@ import * as filesDB from "../db/files.js";
 import { getAgentConfig, getConfiguredAgentsList, initAgentConfigStore } from "../agent/agent-config-store.js";
 import { getAgentEngine } from "../engine/runtime-registry.js";
 import { getSessionStore } from "../engine/session/session-store.js";
-import { getCorsOrigins, getWebDistOverride } from "../config/env.js";
+import { getCorsOrigins, getLoginCaptchaMode, getWebDistOverride, isTrustProxyEnabled } from "../config/env.js";
+import { describeSliderCaptcha, issueSliderChallenge, verifySliderCaptcha } from "../auth/slider-captcha.js";
+import { takeIssueToken } from "../auth/issue-rate-limit.js";
+import { isLoginCaptchaRequired } from "../auth/captcha-policy.js";
+import { resolveClientIp } from "../auth/client-ip.js";
+import { clearLoginFailures, getLoginThrottle, recordLoginFailure } from "../auth/login-throttle.js";
 import { listAgentModelOptions } from "../engine/llm/model-registry.js";
 import * as fileStorage from "../media/fileStorage.js";
 import { getAccountTypingStates } from "../typing/state.js";
@@ -217,6 +222,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         handleHealth(res);
       } else if (parsedUrl.pathname === "/auth" && req.method === "POST") {
         await handleAuth(res, req, ctx);
+      } else if (parsedUrl.pathname === "/auth/captcha/config" && req.method === "GET") {
+        handleLoginCaptchaConfig(res);
+      } else if (parsedUrl.pathname === "/auth/captcha" && req.method === "GET") {
+        handleLoginCaptchaChallenge(res, req);
       } else if (parsedUrl.pathname === "/auth/logout" && req.method === "POST") {
         res.setHeader("Set-Cookie", "loomcraft_auth_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
         sendJson(res, 200, { code: 0, data: { loggedOut: true } });
@@ -794,6 +803,58 @@ function handleWebConsoleStatic(res: http.ServerResponse, req: http.IncomingMess
   res.end("<h1>织机智造 Web 端尚未构建</h1><p>请在 web/ 目录运行 npm run build。</p>");
 }
 
+/**
+ * Client IP for throttling.
+ *
+ * `X-Forwarded-For` is only honoured when `LOOMCRAFT_TRUST_PROXY` is on: an
+ * untrusted client can send any value, which would let an attacker rotate the
+ * header and dodge the per-IP counter entirely.
+ */
+function getClientIp(req: http.IncomingMessage): string {
+  return resolveClientIp({
+    socketIp: req.socket.remoteAddress || "unknown",
+    realIp: req.headers["x-real-ip"],
+    forwardedFor: req.headers["x-forwarded-for"],
+    trustProxy: isTrustProxyEnabled(),
+  });
+}
+
+function handleLoginCaptchaConfig(res: http.ServerResponse): void {
+  res.setHeader("Cache-Control", "no-store");
+  sendJson(res, 200, isLoginCaptchaRequired() ? describeSliderCaptcha() : { mode: "off" });
+}
+
+/** Issue a signed `{image, token}` challenge, rate-limited per client. */
+function handleLoginCaptchaChallenge(res: http.ServerResponse, req: http.IncomingMessage): void {
+  if (getLoginCaptchaMode() === "off") {
+    // Checked before the bucket so a disabled deployment spends no tokens.
+    sendJson(res, 404, { error: "Captcha is disabled" });
+    return;
+  }
+
+  const gate = takeIssueToken(`ip:${getClientIp(req)}`);
+  if (!gate.ok) {
+    const retryAfter = Math.max(1, Math.ceil(gate.retryAfterMs / 1000));
+    res.setHeader("Retry-After", String(retryAfter));
+    res.setHeader("Cache-Control", "no-store");
+    sendJson(res, 429, {
+      error: `请求过于频繁，请 ${retryAfter} 秒后再试`,
+      code: "CAPTCHA_RATE_LIMITED",
+      retry_after: retryAfter,
+    });
+    return;
+  }
+
+  res.setHeader("Cache-Control", "no-store");
+  sendJson(res, 200, issueSliderChallenge());
+}
+
+function captchaFailureMessage(reason: string | undefined): string {
+  if (reason === "expired") return "验证已过期，请重新验证";
+  if (reason === "missing") return "请先完成人机验证";
+  return "人机验证未通过，请重新验证";
+}
+
 async function handleAuth(
   res: http.ServerResponse,
   req: http.IncomingMessage,
@@ -804,17 +865,69 @@ async function handleAuth(
     return;
   }
 
-  const body = await parseBody<{ username: string; password: string }>(req);
+  const body = await parseBody<{ username?: unknown; password?: unknown; captcha?: unknown }>(req);
+  const username = typeof body.username === "string" ? body.username.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
 
-  if (!body.username || !body.password) {
+  if (!username || !password) {
     sendJson(res, 400, { error: "Missing username or password" });
     return;
   }
 
-  const account = await authenticateUser(body.username, body.password);
+  // Throttle before touching credentials so a locked client learns nothing
+  // about which usernames exist.
+  //
+  // Keys are the client IP and the (IP, username) pair — deliberately NOT the
+  // username alone. A bare username counter would let anyone lock a known
+  // account out of the platform by sending a few bad passwords from anywhere.
+  const clientIp = getClientIp(req);
+  const throttleKeys = [`ip:${clientIp}`, `pair:${clientIp}|${username.toLowerCase()}`];
+  const gate = getLoginThrottle(throttleKeys);
+  if (gate.locked) {
+    const retryAfter = Math.ceil(gate.retryAfterMs / 1000);
+    res.setHeader("Retry-After", String(retryAfter));
+    sendJson(res, 429, {
+      error: `登录失败次数过多，请 ${Math.ceil(retryAfter / 60)} 分钟后再试`,
+      code: "LOGIN_THROTTLED",
+      retry_after: retryAfter,
+    });
+    return;
+  }
+
+  // The challenge gates every login, then the password is checked. A wrong
+  // challenge is not counted as a failed login: it is not a password guess, and
+  // counting it would let anyone lock out a known username with garbage tickets.
+  if (isLoginCaptchaRequired()) {
+    const captcha = verifySliderCaptcha(body.captcha);
+    if (!captcha.ok) {
+      sendJson(res, 400, {
+        error: captchaFailureMessage(captcha.reason),
+        code: "CAPTCHA_FAILED",
+        reason: captcha.reason,
+      });
+      return;
+    }
+  }
+
+  const account = await authenticateUser(username, password);
 
   if (!account) {
-    sendJson(res, 401, { error: "Invalid username or password" });
+    const failure = recordLoginFailure(throttleKeys);
+    if (failure.locked) {
+      const retryAfter = Math.ceil(failure.retryAfterMs / 1000);
+      res.setHeader("Retry-After", String(retryAfter));
+      sendJson(res, 429, {
+        error: `登录失败次数过多，请 ${Math.ceil(retryAfter / 60)} 分钟后再试`,
+        code: "LOGIN_THROTTLED",
+        retry_after: retryAfter,
+      });
+      return;
+    }
+    sendJson(res, 401, {
+      error: "Invalid username or password",
+      code: "INVALID_CREDENTIALS",
+      attempts_remaining: failure.remaining,
+    });
     return;
   }
 
@@ -823,6 +936,8 @@ async function handleAuth(
     sendJson(res, 403, { error: "该账号已被禁用，请联系管理员" });
     return;
   }
+
+  clearLoginFailures(throttleKeys);
 
   await platformDB.upsertUserProfile({
     accountId: account.accountId,

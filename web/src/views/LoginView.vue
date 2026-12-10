@@ -167,14 +167,36 @@
         <span>LoomCraft Workspace</span>
       </footer>
     </main>
+
+    <Teleport to="body">
+      <div v-if="captchaOpen" class="captcha-overlay" @click.self="closeCaptcha">
+        <div class="captcha-modal" role="dialog" aria-modal="true" aria-labelledby="captcha-title">
+          <div class="captcha-head">
+            <div>
+              <h3 id="captcha-title">安全验证</h3>
+              <p>拖动拼图块或下方滑块，把它移入缺口后自动验证</p>
+            </div>
+            <button type="button" class="captcha-close" aria-label="关闭" @click="closeCaptcha">
+              <SvgIcon name="x" :size="14" />
+            </button>
+          </div>
+
+          <SliderCaptcha :key="captchaKey" @change="onSliderChange" />
+
+          <p v-if="dialogError" class="captcha-modal-error">{{ dialogError }}</p>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { appendAuthTokenToUrl, applyTheme, loginWithPassword, sessionStore, showToast } from '../stores/session';
+import { api } from '../api/client';
 import BrandLogo from '../components/BrandLogo.vue';
 import SvgIcon from '../components/SvgIcon.vue';
+import SliderCaptcha from '../components/SliderCaptcha.vue';
 
 const emit = defineEmits<{ (e: 'logged-in'): void }>();
 
@@ -184,8 +206,47 @@ const showPassword = ref(false);
 const submitting = ref(false);
 const errorMsg = ref('');
 
+const captchaMode = ref<'off' | 'slider'>('off');
+const captchaOpen = ref(false);
+/** Bumped on every open so the puzzle remounts and fetches a new challenge. */
+const captchaKey = ref(0);
+const dialogError = ref('');
+
 function toggleTheme() {
   applyTheme(sessionStore.theme === 'dark' ? 'light' : 'dark');
+}
+
+onMounted(async () => {
+  try {
+    const config = await api.captchaConfig();
+    captchaMode.value = config?.mode === 'slider' ? 'slider' : 'off';
+  } catch {
+    // Config is advisory: if it cannot be read, keep the password-only form and
+    // let the server reject the request if it actually requires a challenge.
+    captchaMode.value = 'off';
+  }
+});
+
+/** Open the puzzle with a freshly issued challenge. */
+function openCaptcha(message = '') {
+  dialogError.value = message;
+  captchaKey.value += 1;
+  captchaOpen.value = true;
+}
+
+function closeCaptcha() {
+  captchaOpen.value = false;
+  dialogError.value = '';
+}
+
+/**
+ * The puzzle emits a signed solution as soon as the slider is released, so a
+ * finished drag continues straight into the login request — no second click.
+ */
+function onSliderChange(payload: string) {
+  if (!payload) return;
+  captchaOpen.value = false;
+  void submitLogin(payload);
 }
 
 async function handleSubmit() {
@@ -199,9 +260,29 @@ async function handleSubmit() {
     errorMsg.value = '请输入登录密码';
     return;
   }
+  if (captchaMode.value === 'slider') {
+    openCaptcha();
+    return;
+  }
+  await submitLogin();
+}
+
+/** A few server errors are plain English strings; show them in the UI language. */
+const LOGIN_ERROR_TEXT: Record<string, string> = {
+  'Invalid username or password': '账号或密码错误',
+  'Missing username or password': '请输入账号与密码',
+};
+
+function describeLoginError(err: unknown): string {
+  const raw = String((err as { message?: string })?.message || '').trim();
+  return LOGIN_ERROR_TEXT[raw] || raw || '账号或密码错误，请重试';
+}
+
+async function submitLogin(captcha?: string) {
   submitting.value = true;
+  errorMsg.value = '';
   try {
-    await loginWithPassword(trimmedUser, password.value);
+    await loginWithPassword(username.value.trim(), password.value, captcha);
     if (!sessionStore.user) {
       throw new Error('登录状态未就绪，请刷新页面后重试');
     }
@@ -215,11 +296,16 @@ async function handleSubmit() {
     }
     emit('logged-in');
   } catch (err: any) {
-    errorMsg.value = err?.message || '账号或密码错误，请重试';
+    const message = describeLoginError(err);
+    errorMsg.value = message;
+    // A solved challenge is single-use on the server, so the next attempt needs
+    // a new one — reopen the puzzle and say why it came back.
+    if (captchaMode.value === 'slider') openCaptcha(message);
   } finally {
     submitting.value = false;
   }
 }
+
 </script>
 
 <style scoped>
@@ -537,6 +623,105 @@ async function handleSubmit() {
   border-radius: 50%;
   background: currentColor;
   opacity: 0.45;
+}
+
+/* Verification dialog */
+.captcha-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 10, 18, 0.58);
+  backdrop-filter: blur(6px);
+  animation: captcha-fade 0.16s ease;
+}
+
+.captcha-modal {
+  width: 100%;
+  max-width: 384px;
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-solid);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+  animation: captcha-rise 0.18s ease;
+}
+
+.captcha-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.captcha-head h3 {
+  margin: 0 0 5px;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.captcha-head p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.captcha-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.captcha-close:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.captcha-modal-error {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: #fb7185;
+}
+
+[data-theme='light'] .captcha-modal-error {
+  color: #e11d48;
+}
+
+@keyframes captcha-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes captcha-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .captcha-overlay,
+  .captcha-modal {
+    animation: none;
+  }
 }
 
 @media (max-width: 920px) {

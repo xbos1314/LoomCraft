@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { logger } from "../util/logger.js";
 
 let envLoaded = false;
 
@@ -241,6 +242,109 @@ export function getTtsConfig(): {
 /** D7: admin_exec stays disabled unless the env flag is explicitly enabled. */
 export function isAdminExecAllowed(): boolean {
   return readFlag("LOOMCRAFT_ALLOW_ADMIN_EXEC", false);
+}
+
+// ============ Login anti-bot: captcha + failure throttle ============
+
+export type LoginCaptchaMode = "off" | "slider";
+
+/** Accepted spellings. */
+const CAPTCHA_MODE_ALIASES: Record<string, LoginCaptchaMode> = {
+  slider: "slider",
+  slide: "slider",
+  puzzle: "slider",
+  on: "slider",
+  true: "slider",
+  "1": "slider",
+  yes: "slider",
+  enabled: "slider",
+  off: "off",
+  none: "off",
+  false: "off",
+  "0": "off",
+  no: "off",
+  disabled: "off",
+};
+
+/** Warn at most once per distinct bad value, so a hot path cannot spam logs. */
+const warnedValues = new Set<string>();
+function warnOnce(key: string, message: string): void {
+  if (warnedValues.has(key)) return;
+  warnedValues.add(key);
+  logger.warn(message);
+}
+
+/**
+ * Human-verification mode for `POST /auth`.
+ *
+ * - `slider` (default): self-hosted slider puzzle, rasterised to PNG.
+ * - `off`: password + failure throttle only.
+ */
+export function getLoginCaptchaMode(): LoginCaptchaMode {
+  const raw = (process.env.LOOMCRAFT_CAPTCHA_MODE ?? "").trim().toLowerCase();
+  if (!raw) return "slider";
+  const mapped = CAPTCHA_MODE_ALIASES[raw];
+  if (mapped) return mapped;
+  // Unrecognised values must never silently disable the protection.
+  warnOnce(
+    `captcha-mode:${raw}`,
+    `LOOMCRAFT_CAPTCHA_MODE="${raw}" is not a recognised value (use "slider" or "off"); defaulting to "slider"`,
+  );
+  return "slider";
+}
+
+/**
+ * Accepted horizontal error for the slider puzzle, in percent of the track.
+ *
+ * 1.6% of a 320px track is ~5px — enough that a careful drag always lands, tight
+ * enough that guessing within a 100px track is a 1-in-30 shot.
+ */
+export function getLoginSliderTolerance(): number {
+  const raw = Number(process.env.LOOMCRAFT_CAPTCHA_SLIDER_TOLERANCE);
+  if (Number.isFinite(raw) && raw >= 0.2 && raw <= 10) return raw;
+  return 1.6;
+}
+
+/** How long a single issued challenge stays usable, in seconds. */
+export function getLoginCaptchaTtlSeconds(): number {
+  const raw = Number(process.env.LOOMCRAFT_CAPTCHA_TTL_SECONDS);
+  if (Number.isFinite(raw) && raw >= 30 && raw <= 3600) return Math.floor(raw);
+  return 300;
+}
+
+/**
+ * Challenges one client may fetch per minute; `0` disables the limiter.
+ *
+ * The bucket size and the refill rate are the same number, so 30 means "30 at
+ * once, then one every two seconds". A normal login needs one or two.
+ */
+export function getLoginCaptchaIssuePerMinute(): number {
+  const raw = Number(process.env.LOOMCRAFT_CAPTCHA_ISSUE_PER_MINUTE);
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 600) return Math.floor(raw);
+  return 30;
+}
+
+/** Consecutive failures (per IP and per username) tolerated before the first lock. */
+export function getLoginMaxFails(): number {
+  const raw = Number(process.env.LOOMCRAFT_LOGIN_MAX_FAILS);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 100) return Math.floor(raw);
+  return 5;
+}
+
+/** Base lock duration in ms; doubles on each further failure, capped at 24h. */
+export function getLoginLockMs(): number {
+  const raw = Number(process.env.LOOMCRAFT_LOGIN_LOCK_MS);
+  if (Number.isFinite(raw) && raw >= 1000) return Math.floor(raw);
+  return 15 * 60 * 1000;
+}
+
+/**
+ * Trust `X-Forwarded-For` for client-IP attribution. Enable only when a reverse
+ * proxy you control sets the header; otherwise it is client-spoofable and would
+ * let an attacker dodge the per-IP throttle.
+ */
+export function isTrustProxyEnabled(): boolean {
+  return readFlag("LOOMCRAFT_TRUST_PROXY", false);
 }
 
 export function isStandaloneMode(): boolean {
