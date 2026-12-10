@@ -43,7 +43,7 @@ export interface AgentEngine {
 }
 ```
 
-`TurnInput` 携带 `accountId`、`agentId`、`text`、`source`（`chat` / `project` / `document` / `memo` / `system`）、`media[]`、模型与思考级别覆盖，以及三个回调：`onStreamDelta`、`onActivity`、`onDeliverMessage`。**入口层不直接碰模型和工具**，只往这三个回调里填传输逻辑。
+`TurnInput` 携带 `accountId`、`agentId`、`text`、`source`（`chat` / `project` / `document` / `memo` / `system`）、`media[]`、模型与思考级别覆盖，以及 5 个回调：`onStreamDelta`、`onActivity`、`onDeliverMessage`，以及执行轨迹专用的 `onTurnEvent`（`start` / `end`）与 `onToolEvent`（单工具 `started` / `finished`）。**入口层不直接碰模型和工具**，只往这些回调里填传输逻辑。
 
 ### 1.2 Step 循环细则（`src/engine/loop/agent-loop.ts`）
 
@@ -104,6 +104,27 @@ export type SessionEvent =
 4. 压缩时保留最近 K 轮完整 Turn（保证 `tool_call` 与 `tool_result` 不被拆散），把更早历史交给当前或轻量摘要模型生成结构化摘要，**强制保留**：正在开发的 `app_id` / `document_id` / `memo_id` 及其状态、用户已确认的约束、已改动的关键文件路径、未完成事项。
 5. 追加一条 `compaction_checkpoint` 事件，原始行保持完整可追溯。
 
+### 2.4 执行轨迹（思考 / 工具调用 / 文件读写）
+
+模型实际看到的上下文只存在于 JSONL；但用户在气泡里要看到的是"想了什么、动了哪些文件、改了什么"。这条展示链路刻意与日志解耦：
+
+| 环节 | 实现 | 要点 |
+|---|---|---|
+| 语义归一化 | `src/engine/loop/trace-presenter.ts` | 纯函数模块：`presentToolCallStart()` / `presentToolCallResult()` 把每个工具的入参出参映射成 `ToolCallPresentation`（`category` / `title` / `target` / `files[]` / `edit_file` 的 `diff` / `argsPreview` / `resultSummary` / `resultPreview`）。工具高度聚合（如 `loomcraft_miniprogram` 一个工具挂十余个 `action`），因此归一化必须收口在服务端，前端与小程序端只负责渲染 |
+| 脱敏与路径剥离 | 同上（强制） | 所有展示字段与 `thinking` 都过 `redactSecrets()`（复用 `src/engine/tools/pipeline.ts`），再把 `resolveLoomCraftDataDir()` / `os.homedir()` 前缀改写成逻辑相对路径（`mp_abc/app/src/App.vue` → `app/src/App.vue`，上传件只留文件名）。`admin_exec` 保留命令原文但仍脱敏 |
+| 体积预算 | `compactTraceForStorage()` | 单条 `trace_json` ≤ 64 KB（UTF-8）。逐级裁剪：详情预览 → 1200/600 字思考窗 → 丢预览与 Diff → 丢 Diff → 只留骨架；任何一级都**完整保留 step / 工具 title / category / target / status / durationMs / files[]**，并标记 `truncated: true` |
+| 实时事件 | `AgentLoop` → `TurnInput` 回调 | `onTurnEvent`（`turn_start` / `turn_end`）、`onStreamDelta`（新增可选 `step`）、`onToolEvent`（单工具 `started` / `finished`）。`executeToolCalls()` 的 `runOne` 在执行**前**先产出 presentation，因此运行中就能显示"正在编辑 app/src/App.vue" |
+| 运行中快照 | `src/engine/loop/live-trace-store.ts` | 内存 `LiveTurnSnapshot`，key = `(accountId, agentId, sessionId)`，供 `GET /api/sessions/:id/live-trace` 在刷新/切会话时恢复进度。单步思考缓存 ≤ 32 KB、正文 ≤ 64 KB；`turn_end` 后 2 秒清理，避免内存泄漏 |
+| 落库与下发 | `src/agent/outbound-delivery.ts`、`src/agent/trace-broadcaster.ts` | 最终 `DeliveredMessage` 带 `turnId` + `compactTraceForStorage()` 后的 `trace`，写入 `messages.db` 的 `turn_id` / `trace_json`，并随 `message` 帧下发。**纯附件回复**（`text` 为空只有附件）把轨迹挂到第一条附件消息上，保证轨迹永不丢失 |
+| 前端渲染 | `web/src/components/ExecutionTracePanel.vue` | 独立组件同时服务"进行中流式卡片"和"历史气泡"，视觉与交互 100% 一致；思考/工具/代码/Diff/输出一律文本插值，**零 `v-html`** |
+
+两条必须守住的性质：
+
+1. **纯增量契约**：新增 WS 帧与 `messages.db` 列都不改既有字段语义，旧版 `loomcraft-ui` 与旧消息记录照常工作。
+2. **诚实反映失败**：`isError` 会同时驱动卡片状态、`summary.errorCount` 与"含 N 次失败"徽章；`max_tokens` / 中止等异常状态的轨迹同样落库，不伪装成成功。
+
+思考耗尽自救重试（`isThinkingExhausted`）期间：实时流照常推送（用户看到"正在降级重试"，不会以为卡死），但**被丢弃那一步的废思考不写入 `traceSteps`**，持久化轨迹只保留恢复后的成功步。
+
 ---
 
 ## 3. Context Builder（`src/engine/context/prompt-builder.ts`）
@@ -136,6 +157,10 @@ export type SessionEvent =
 | 引擎单例与实现 | `src/engine/loom-agent-engine.ts`、`src/engine/runtime-registry.ts` |
 | 启动编排 | `src/engine/bootstrap.ts` |
 | 状态机 | `src/engine/loop/agent-loop.ts` |
+| 执行轨迹语义化与裁剪 | `src/engine/loop/trace-presenter.ts` |
+| 运行中轨迹快照 | `src/engine/loop/live-trace-store.ts` |
+| 轨迹帧转发 | `src/agent/trace-broadcaster.ts`、`src/agent/outbound-delivery.ts` |
+| 轨迹面板 UI | `web/src/components/ExecutionTracePanel.vue` |
 | 并发与中断 | `src/engine/loop/inbox-manager.ts` |
 | 事件与存储 | `src/engine/session/events.ts`、`session-store.ts` |
 | 压缩 | `src/engine/session/compactor.ts` |
@@ -153,3 +178,10 @@ export type SessionEvent =
 | 重置与偏好 | `resetSession()` 后旧 JSONL 归档、上下文清零；`setSessionPreference({ model: '__default__' })` 真正清除旧覆盖 |
 | Shadow Compaction | 构造超长历史触发压缩，生成 `compaction_checkpoint` 且 `tool_call` / `tool_result` 配对合法 |
 | 循环检测 | 连续相同工具调用触发引导提示，不无限空转 |
+| 执行轨迹事件 | `onTurnEvent` 首尾各一次；`onStreamDelta.step` 归步正确；每个 `tool_call_started` 恰好对应一个 `tool_call_finished`，最终 `deliverable.trace` 的步/工具/文件统计与执行一致 |
+| 纯聊天无轨迹 | 无思考、无工具的简单问答 `deliverable.trace === undefined`，不产生存储与渲染负担 |
+| 思考耗尽重试 | 实时流仍推送到 UI，但被丢弃步骤的废思考不落库，`trace.steps` 仅保留成功步 |
+| 轨迹预算 | 构造 > 64 KB 轨迹，`compactTraceForStorage()` 输出 ≤ 64 KB 且 `truncated: true`，step / 工具 / `files[]` 索引完整保留 |
+| 轨迹安全 | `sk-…` 与 `LOOMCRAFT_TOKEN_SECRET` 值不出现在 presentation；宿主机数据目录与 home 前缀被剥离 |
+| 轨迹持久化 | `turn_id` / `trace_json` 往返一致；旧消息（无轨迹）读取不报错 |
+| 轨迹隔离 | 账号 B 即便拥有自己的智能体，读账号 A 的会话 `live-trace` 也返回 404；快照按三元组隔离 |

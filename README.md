@@ -67,7 +67,7 @@ cp .env.example .env
 
 ```bash
 npm run build:all   # 服务端 tsc + Web 控制台 Vite 构建
-npm start           # node dist/standalone.js，默认 http://127.0.0.1:9888
+npm start           # node dist/standalone.js，端口取 .env 的 LOOMCRAFT_PORT（未设置时 9888）
 ```
 
 开发模式（服务端热重载）：
@@ -78,7 +78,7 @@ npm run dev
 
 ### 4. 首次使用
 
-1. 浏览器打开 `http://127.0.0.1:9888/web/`。
+1. 浏览器打开 `http://127.0.0.1:<LOOMCRAFT_PORT>/web/`（`LOOMCRAFT_PORT` 未设置时默认 `9888`）。
 2. 用 `node bin/loomcraft-account.js create` 创建首个账号，并在 RBAC 中授予 `super_admin`。
 3. 进入「模型管理」新增模型服务商与模型，点击「测试连通性」。
 4. 在「AI 智造工坊」开始对话与创作。
@@ -89,7 +89,7 @@ npm run dev
 
 ```bash
 cp .env.example .env    # 填写 LOOMCRAFT_TOKEN_SECRET
-docker compose up -d    # 默认映射 9888，数据持久化在 loomcraft-data 卷
+docker compose up -d    # 默认映射 9888（compose 内固定，不受 .env 的 LOOMCRAFT_PORT 影响），数据持久化在 loomcraft-data 卷
 ```
 
 容器以非 root 用户运行，数据目录挂载于 `/data`（对应 `LOOMCRAFT_DATA_DIR=/data`）。
@@ -137,11 +137,13 @@ docker compose up -d    # 默认映射 9888，数据持久化在 loomcraft-data 
 修改后端 `src/` 代码后必须重新编译再重启（运行的是 `dist/`）；只改 `web/` 前端、`skills/` 技能文档或 `~/.loomcraft` 下的数据时不需要重启。
 
 ```bash
-npm run build && npm start                               # 重启（端口取 .env 的 LOOMCRAFT_PORT）
-kill $(lsof -t -iTCP:${LOOMCRAFT_PORT:-9888} -sTCP:LISTEN)  # 停止
+npm run build && npm start          # 重启（端口取 .env 的 LOOMCRAFT_PORT）
+
+PORT=$(sed -n 's/^LOOMCRAFT_PORT=//p' .env | tail -1); PORT=${PORT:-9888}
+kill $(lsof -t -iTCP:$PORT -sTCP:LISTEN)   # 停止
 ```
 
-默认端口 `9888`，可通过 `.env` 中的 `LOOMCRAFT_PORT` 按需调整。
+默认端口 `9888`，可通过 `.env` 中的 `LOOMCRAFT_PORT` 按需调整。注意 `.env` 不会被自动导出到 shell，上面的命令显式从 `.env` 取值；直接 `curl`/`kill` 写 `9888` 在覆盖过端口的机器上会打空。
 
 重启会断开所有 `/ws` 连接并打断进行中的智能体回合，详见 [`AGENTS.md`](AGENTS.md)。
 

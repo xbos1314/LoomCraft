@@ -11,7 +11,7 @@
 | 路径 | 内容 |
 |---|---|
 | `platform.db` | 账号 RBAC、角色权限、智能体名册 `managed_agents`、智能体元数据、模型服务商与目录、平台设置、审计日志 |
-| `messages.db` | 前端聊天窗口展示用的消息表（与会话事件日志职责分离） |
+| `messages.db` | 前端聊天窗口展示用的消息表（与会话事件日志职责分离）。除正文/附件外，还以 `turn_id` + `trace_json` 保存该回合**已脱敏、已裁剪（≤ 64 KB）**的执行轨迹摘要，历史回放无需再拉 `session.v1.jsonl` |
 | `sessions.db` | 会话目录表：会话 id、标题、归属 `(accountId, agentId)`、归档状态 |
 | `files.db` / `documents.db` / `memos.db` | 上传文件、云文档、语音备忘的元数据 |
 | `miniprogram/projects.db` | 六大品类项目（`miniapp` / `minigame` / `dashboard` / `slides` / `scene3d` / `promo`）统一表 |
@@ -47,6 +47,15 @@
 
 所有库统一走 `sql.js`（WASM SQLite），写操作后整库导出落盘；启动时按 `CREATE TABLE IF NOT EXISTS` 幂等迁移，不引入外部迁移框架。
 
+### 2.1 `messages` 表增量列（执行轨迹）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `turn_id` | `TEXT` | 产出该消息的 Turn id，用于"流式气泡 → 落库气泡"按 id 无缝交接；旧行为 `NULL` |
+| `trace_json` | `TEXT` | `TurnExecutionTrace` 的 JSON（`version: 1`），由 `compactTraceForStorage()` 裁剪到 ≤ 64 KB；旧行为 `NULL` |
+
+两列都是**纯增量**：幂等 `ALTER TABLE` 补齐，`rowToMessage()` 反序列化失败时静默降级为 `undefined`，因此旧客户端与旧消息记录完全不受影响。
+
 ---
 
 ## 3. HTTP 契约
@@ -64,6 +73,7 @@
 ### 3.3 消息与会话
 - `GET /messages`、`GET /messages/sync`、`DELETE /messages?agent_id=...`
 - `GET /api/sessions`（含归档）、`GET /api/agents/activity`
+- `GET /api/sessions/:id/live-trace?agent_id=...`：进行中回合的内存轨迹快照（刷新/切会话恢复用）。严格校验 `requireAuth` + 智能体 RBAC + 会话归属，按 `(accountId, agentId, sessionId)` 三元组隔离；会话空闲或已结束返回 `data.live = null`，读到他人会话返回 404。同时在 `/sessions/:id/live-trace`（无 `/api` 前缀）提供同义路由。
 
 ### 3.4 六大品类与广场
 - `GET/POST /api/projects`、`GET/PUT/DELETE /api/projects/:appId`
@@ -96,8 +106,12 @@
 | `pong` | — | 心跳应答 |
 | `session_resolved` | `agent_id`、`session_id`、`request_id` | 首条消息落库后回传真实会话 id，前端据此接管"草稿会话" |
 | `message_sent` | `session_id`、`id`、`timestamp` 等 | 入站消息已持久化 |
-| `stream_delta` | `agent_id`、`turn_id`、`channel`（`text` / `thinking`）、`delta` | 流式增量；前端同时兼容完整 `message` 落地 |
-| `agent_activity` | `agent_id`、`status`、`label?`、`toolName?` | 思考 / 调工具 / 作答 / 完成状态 |
+| `stream_delta` | `agent_id`、`turn_id`、`step?`、`channel`（`text` / `thinking`）、`delta` | 流式增量；前端同时兼容完整 `message` 落地。`step` 为纯增量字段，用于把增量归到具体步 |
+| `turn_start` | `agent_id`、`session_id`、`turn_id`、`model?`、`thinking_level?` | Turn 开始（执行轨迹卡片初始化） |
+| `tool_call_started` / `tool_call_finished` | `agent_id`、`session_id`、`turn_id`、`step`、`tool_call_id`、`tool_name`、`status`、`is_error?`、`duration_ms?`、`presentation` | 单工具粒度事件；`presentation` 为服务端已脱敏、已剥离宿主机路径的语义化展示模型 |
+| `turn_end` | `agent_id`、`session_id`、`turn_id`、`status`、`steps`、`duration_ms` | Turn 结束；最终 `message` 会紧随其后携带 `trace` |
+| `message` | `id`、`session_id`、`contentType`、`content`、`fileUrl?`、`attachments?`、**`turn_id?`**、**`trace?`** | 出站/入站消息落地；`turn_id`/`trace` 为纯增量字段，旧客户端忽略 |
+| `agent_activity` | `agent_id`、`status`、`label?`、`toolName?` | 思考 / 调工具 / 作答 / 完成状态（`label` 现为具体动作，如「正在编辑 app/src/App.vue」） |
 | `agent_activity_snapshot` / `agent_activity_overview_snapshot` | 快照 | 连接建立或多标签页时的状态补齐 |
 | `agent_stop_completed` | `agent_id` | 中止已生效 |
 | `typing_start` / `typing_stop` | `agent_id` | 打字指示 |

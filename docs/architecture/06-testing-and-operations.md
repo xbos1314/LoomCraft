@@ -62,8 +62,9 @@ launchctl print gui/$(id -u)/ai.loomcraft.server | head -20
 # 改完代码后重启（先构建）
 npm run build:all && launchctl kickstart -k gui/$(id -u)/ai.loomcraft.server
 
-# 健康检查
-curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${LOOMCRAFT_PORT:-9888}/health"
+# 健康检查（端口以 .env 为准；.env 不会自动导出到 shell，9888 只是兜底默认值）
+PORT=$(sed -n 's/^LOOMCRAFT_PORT=//p' .env | tail -1); PORT=${PORT:-9888}
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$PORT/health"
 ```
 
 日志位置：

@@ -17,7 +17,14 @@ npm start            # node dist/standalone.js
 npm run dev          # tsx watch src/standalone.ts
 ```
 
-- 停止服务：`kill $(lsof -t -iTCP:${LOOMCRAFT_PORT:-9888} -sTCP:LISTEN)`。
+- 停止服务 / 端口自检：`.env` **不会被自动导出到 shell**（dotenv 只在 Node 进程内加载），`9888` 只是代码里的兜底默认值。所以先用下面的方式取值，再用 `$PORT`：
+
+```bash
+PORT=$(sed -n 's/^LOOMCRAFT_PORT=//p' .env | tail -1); PORT=${PORT:-9888}
+curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:$PORT/health"   # 应为 200；000 说明端口不对，以 .env 为准
+kill $(lsof -t -iTCP:$PORT -sTCP:LISTEN)
+```
+
 - 本地联调一律走 `npm start` / `npm run dev`；生产守护用 `launchd` / `systemd` / `docker compose up -d`，不要在两者之外自行 `nohup` 拉进程。
 - 仅修改 `web/` 前端源码并重新构建（`npm --prefix web run build`）时，**无需重启服务**，刷新浏览器即可生效（`/web/` 静态目录每次请求时解析）。
 - 仅变更宠物帧图或 `manifest.json`、`skills/` 下的 `SKILL.md`、`~/.loomcraft` 下的业务数据时，都不需要重启。
