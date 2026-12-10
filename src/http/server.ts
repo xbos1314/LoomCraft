@@ -49,6 +49,7 @@ import {
 } from "./document-handlers.js";
 import {
   handleAdminAuditLogs,
+  handleAdminAuditLogsDelete,
   handleAdminOverview,
   handleAdminRoleCreate,
   handleAdminRoleDelete,
@@ -229,6 +230,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         await handleAdminSeedDemo(res, req, ctx);
       } else if (parsedUrl.pathname === "/api/admin/audit-logs" && req.method === "GET") {
         await handleAdminAuditLogs(res, req, parsedUrl, ctx);
+      } else if (parsedUrl.pathname === "/api/admin/audit-logs/batch-delete" && req.method === "POST") {
+        await handleAdminAuditLogsDelete(res, req, ctx);
       } else if (parsedUrl.pathname === "/api/admin/users" && req.method === "GET") {
         await handleAdminUserList(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname === "/api/admin/users" && req.method === "POST") {

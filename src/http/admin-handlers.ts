@@ -897,6 +897,74 @@ export async function handleAdminAuditLogs(
   });
 }
 
+/**
+ * POST /api/admin/audit-logs/batch-delete
+ *
+ * 按 id 批量删除审计记录。删除是不可逆的「洗痕迹」动作，因此：
+ * - 独立权限 audit:manage，持有 audit:view 不等于可以删；
+ * - 清理动作本身写入一条 platform.audit_purge 留痕，该记录被删除接口永久保护；
+ * - 单次上限 MAX_AUDIT_DELETE_BATCH，超出直接拒绝而不是静默截断。
+ */
+export async function handleAdminAuditLogsDelete(
+  res: http.ServerResponse,
+  req: http.IncomingMessage,
+  ctx: RequestContext | null,
+): Promise<void> {
+  const authCtx = await ensurePerm(res, ctx, 'audit:manage');
+  if (!authCtx) return;
+
+  const body = await parseBody<{ ids?: unknown }>(req);
+  const rawIds = Array.isArray(body?.ids) ? body.ids : [];
+  const ids = Array.from(new Set(rawIds.map((id) => String(id ?? '').trim()).filter(Boolean)));
+  if (ids.length === 0) {
+    sendJson(res, 400, { code: 4001, error: '请至少选择一条审计记录' });
+    return;
+  }
+  if (ids.length > platformDB.MAX_AUDIT_DELETE_BATCH) {
+    sendJson(res, 400, {
+      code: 4001,
+      error: `单次最多删除 ${platformDB.MAX_AUDIT_DELETE_BATCH} 条审计记录，请分批操作`,
+    });
+    return;
+  }
+
+  const result = await platformDB.deleteAuditLogs(ids);
+  const protectedCount = result.skipped.filter((s) => s.reason === 'protected').length;
+  const missingCount = result.skipped.filter((s) => s.reason === 'not_found').length;
+
+  // 删除已经落盘，留痕失败无法回滚，只能如实上报并打进 error 日志。
+  let traced = false;
+  if (result.deleted.length > 0) {
+    try {
+      await platformDB.appendAuditLog({
+        accountId: authCtx.accountId,
+        username: authCtx.username || '',
+        action: platformDB.AUDIT_PURGE_ACTION,
+        targetType: 'audit_log',
+        targetId: result.deleted.length === 1 ? result.deleted[0] : `${result.deleted.length} records`,
+        detail: {
+          deletedCount: result.deleted.length,
+          deletedIds: result.deleted.slice(0, 100),
+          idsTruncated: result.deleted.length > 100,
+          protectedCount,
+          missingCount,
+        },
+      });
+      traced = true;
+    } catch (err: any) {
+      logger.error(`handleAdminAuditLogsDelete trace failed: ${err?.message || err}`);
+    }
+  }
+
+  sendOk(res, {
+    deleted: result.deleted,
+    skipped: result.skipped,
+    protectedCount,
+    missingCount,
+    traced,
+  });
+}
+
 /** 接受毫秒时间戳或 ISO 日期字符串；非法值返回 undefined */
 function parseTimeParam(raw: string | null): number | undefined {
   const value = String(raw || '').trim();

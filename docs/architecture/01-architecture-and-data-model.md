@@ -88,6 +88,14 @@
 
 **审计日志访问控制**：`GET /api/admin/audit-logs` 由独立权限 `audit:view` 门禁，与 `system:view` 分离——审核员持有 `system:view` 只能看到概览里的近期留痕摘要，进入审计日志页需要 `audit:view`（默认仅超级管理员的 `*` 覆盖）。查询参数：`page`、`page_size`、`q`（模糊匹配操作人 / 动作 / 对象 ID / 详情 JSON）、`action`（精确动作码）、`action_prefix`（按 `前缀.` 归类，与 `action` 互斥且精确值优先）、`start_time` / `end_time`（毫秒或 ISO 字符串）。响应附 `actions` 动作清单（含出现次数），前端据此生成类别与动作筛选下拉，不在前端硬编码枚举。
 
+**审计日志清理**：`POST /api/admin/audit-logs/batch-delete`，请求体 `{ ids: string[] }`，由独立权限 `audit:manage` 门禁——**持有 `audit:view` 不等于可以删**。约束与语义：
+
+- 单次 1–200 条，空选择或超出上限直接 400，不静默截断；重复与空白 id 自动去重。
+- 物理删除、不可恢复，前端必须二次确认。
+- 删除动作本身写入一条 `platform.audit_purge` 留痕（含操作人、删除条数、被删 id 前 100 个），**该动作的记录被删除接口永久跳过**（`skipped[].reason = 'protected'`），否则清理行为可被自我抹除，等于给洗痕迹留后门。
+- 不存在的 id 归入 `skipped[].reason = 'not_found'`，不报错，保证接口幂等。
+- 留痕写入失败不回滚已完成的删除，响应以 `traced: false` 如实告知并记 error 日志。
+
 ---
 
 ## 4. WebSocket 契约（`/ws`）

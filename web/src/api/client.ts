@@ -123,6 +123,17 @@ export const api = {
       `/api/admin/audit-logs?${qs.toString()}`,
     );
   },
+  batchDeleteAuditLogs: (ids: string[]) =>
+    apiRequest<{
+      deleted: string[];
+      skipped: Array<{ id: string; reason: 'protected' | 'not_found' }>;
+      protectedCount: number;
+      missingCount: number;
+      traced: boolean;
+    }>('/api/admin/audit-logs/batch-delete', {
+      method: 'POST',
+      body: { ids },
+    }),
   seedDemo: () => apiRequest<any>('/api/admin/seed-demo', { method: 'POST' }),
   gameLeaderboard: (appId: string, limit = 20) =>
     apiRequest<{ items: any[]; source?: string }>(`/api/minigame/${encodeURIComponent(appId)}/sdk/leaderboard?limit=${limit}`),

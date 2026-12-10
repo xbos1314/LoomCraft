@@ -51,6 +51,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { code: 'model:manage', name: '模型与服务商管理', group: '系统运维', description: '管理大模型服务商、API 密钥、模型清单、默认主备路由与连通性测试' },
   { code: 'system:view', name: '系统监控与审计', group: '系统运维', description: '查看服务器资源看板、运行状态与近期治理留痕概览' },
   { code: 'audit:view', name: '审计日志查看', group: '系统运维', description: '进入审计日志页面，按操作人、动作、时间范围检索全平台治理留痕' },
+  { code: 'audit:manage', name: '审计日志清理', group: '系统运维', description: '批量删除审计记录；删除行为本身会写入不可再删除的清理留痕' },
 ];
 
 export interface RoleRecord {
@@ -1456,6 +1457,73 @@ export async function listAuditActions(): Promise<Array<{ action: string; count:
       action: String(row[0] ?? ''),
       count: Number(row[1] ?? 0),
     }));
+  });
+}
+
+/**
+ * 「审计日志本身被清理」这个动作的动作码。
+ *
+ * 这类记录描述的是「谁在什么时候删掉了哪些留痕」。一旦它们自己也能被删掉，
+ * 清理行为就完全失去痕迹，等于给洗证据留了后门——所以批量删除一律跳过它们，
+ * 并把被跳过的 id 如实回报给调用方。
+ */
+export const AUDIT_PURGE_ACTION = 'platform.audit_purge';
+
+/** 单次批量删除上限：sql.js 是单线程 WASM，一次删太多会长时间占住落盘。 */
+export const MAX_AUDIT_DELETE_BATCH = 200;
+
+/**
+ * 按 id 批量删除审计记录。
+ *
+ * 幂等：重复 id 只会删一次；不存在的 id 不报错，归入 skipped 的 not_found。
+ * 删除是物理删除且不可恢复，调用方必须完成二次确认。
+ */
+export async function deleteAuditLogs(ids: string[]): Promise<{
+  deleted: string[];
+  skipped: Array<{ id: string; reason: 'protected' | 'not_found' }>;
+}> {
+  return withDb((database) => {
+    const safeIds = Array.from(
+      new Set(
+        (Array.isArray(ids) ? ids : [])
+          .map((id) => String(id ?? '').trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, MAX_AUDIT_DELETE_BATCH);
+    if (safeIds.length === 0) return { deleted: [], skipped: [] };
+
+    const placeholders = safeIds.map(() => '?').join(', ');
+    const found = database.exec(
+      `SELECT id, action FROM audit_logs WHERE id IN (${placeholders})`,
+      safeIds,
+    );
+    const actionsById = new Map<string, string>(
+      found.length > 0
+        ? found[0].values.map((row) => [String(row[0] ?? ''), String(row[1] ?? '')])
+        : [],
+    );
+
+    const deleted: string[] = [];
+    const skipped: Array<{ id: string; reason: 'protected' | 'not_found' }> = [];
+    for (const id of safeIds) {
+      const action = actionsById.get(id);
+      if (action === undefined) {
+        skipped.push({ id, reason: 'not_found' });
+      } else if (action === AUDIT_PURGE_ACTION) {
+        skipped.push({ id, reason: 'protected' });
+      } else {
+        deleted.push(id);
+      }
+    }
+
+    if (deleted.length > 0) {
+      database.run(
+        `DELETE FROM audit_logs WHERE id IN (${deleted.map(() => '?').join(', ')})`,
+        deleted,
+      );
+      saveDb();
+    }
+    return { deleted, skipped };
   });
 }
 

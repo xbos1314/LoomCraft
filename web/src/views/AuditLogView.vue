@@ -59,10 +59,35 @@
         </button>
       </div>
 
+      <div v-if="canManage && selectedIds.length > 0" class="batch-bar">
+        <div class="batch-info">
+          <SvgIcon name="check-circle" :size="14" />
+          <span>已勾选 <strong>{{ selectedIds.length }}</strong> 条记录</span>
+        </div>
+        <div class="batch-actions">
+          <button class="btn btn-sm" :disabled="deleting" @click="clearSelection">取消勾选</button>
+          <button class="btn btn-sm btn-danger" :disabled="deleting" @click="removeSelected">
+            <SvgIcon name="trash" :size="12" />
+            <span>{{ deleting ? '删除中...' : `删除选中 (${selectedIds.length})` }}</span>
+          </button>
+        </div>
+      </div>
+
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
+              <th v-if="canManage" style="width: 42px; text-align: center;">
+                <input
+                  type="checkbox"
+                  class="row-checkbox"
+                  :checked="allCurrentPageSelected"
+                  :indeterminate.prop="someCurrentPageSelected"
+                  :disabled="!items.length || deleting"
+                  title="全选 / 取消全选当前页"
+                  @change="toggleSelectAllCurrentPage"
+                />
+              </th>
               <th style="width: 168px;">时间</th>
               <th style="width: 180px;">操作人</th>
               <th style="width: 210px;">动作</th>
@@ -72,16 +97,25 @@
           </thead>
           <tbody>
             <tr v-if="loading && !items.length">
-              <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 36px;">正在加载审计记录...</td>
+              <td :colspan="canManage ? 6 : 5" style="text-align: center; color: var(--text-muted); padding: 36px;">正在加载审计记录...</td>
             </tr>
             <tr v-else-if="!items.length">
-              <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 40px;">
+              <td :colspan="canManage ? 6 : 5" style="text-align: center; color: var(--text-muted); padding: 40px;">
                 <div>暂无符合条件的审计记录</div>
                 <div style="font-size: 12px; margin-top: 6px;">换个关键词或把时间范围放宽试试。</div>
               </td>
             </tr>
             <template v-for="log in items" :key="log.id">
-              <tr class="audit-row" @click="toggleDetail(log.id)">
+              <tr class="audit-row" :class="{ 'row-selected': isLogSelected(log.id) }" @click="toggleDetail(log.id)">
+                <td v-if="canManage" style="text-align: center;" @click.stop>
+                  <input
+                    type="checkbox"
+                    class="row-checkbox"
+                    :checked="isLogSelected(log.id)"
+                    :disabled="deleting"
+                    @change="toggleSelectLog(log.id)"
+                  />
+                </td>
                 <td class="mono-time">{{ formatTime(log.createdAt) }}</td>
                 <td>
                   <div class="user-cell">
@@ -109,7 +143,7 @@
                 </td>
               </tr>
               <tr v-if="expandedId === log.id" class="detail-row">
-                <td colspan="5">
+                <td :colspan="canManage ? 6 : 5">
                   <div class="detail-box">
                     <div class="detail-head">
                       <span class="badge badge-indigo">记录 ID</span>
@@ -185,13 +219,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { api } from '../api/client';
-import { showToast } from '../stores/session';
+import { hasPerm, showToast } from '../stores/session';
 import SvgIcon from '../components/SvgIcon.vue';
 
 interface AuditActionStat {
   action: string;
   count: number;
 }
+
+/** 删除审计记录是独立的「清理」权限，持有 audit:view 只能看。 */
+const canManage = computed(() => hasPerm('audit:manage'));
 
 const items = ref<any[]>([]);
 const total = ref(0);
@@ -206,6 +243,8 @@ const rangeKey = ref('7d');
 const actions = ref<AuditActionStat[]>([]);
 const jumpPage = ref(1);
 const expandedId = ref('');
+const selectedIds = ref<string[]>([]);
+const deleting = ref(false);
 
 /** 动作码 → 中文名。未收录的码原样展示，避免新动作变成空白。 */
 const ACTION_LABELS: Record<string, string> = {
@@ -223,6 +262,7 @@ const ACTION_LABELS: Record<string, string> = {
   'model.provider_update': '编辑模型服务商',
   'model.update': '编辑模型',
   'model.update_defaults': '调整默认模型路由',
+  'platform.audit_purge': '清理审计日志',
   'platform.seed_demo': '初始化演示数据',
   'project.create_ai': 'AI 创建项目',
   'project.create_template': '模板创建项目',
@@ -260,6 +300,8 @@ function actionLabel(code: string): string {
 
 function actionBadgeClass(code: string): string {
   if (code.startsWith('tool.denied')) return 'badge-rose';
+  // 清理留痕比其他动作更敏感，单独用红色标出，避免被当成普通运维动作扫过去。
+  if (code === 'platform.audit_purge') return 'badge-rose';
   if (code.startsWith('project.')) return 'badge-indigo';
   if (code.startsWith('model.')) return 'badge-cyan';
   if (code.startsWith('user.') || code.startsWith('role.')) return 'badge-amber';
@@ -315,6 +357,97 @@ function onCategoryChange() {
 const rangeStart = computed(() => (total.value === 0 ? 0 : (page.value - 1) * pageSize.value + 1));
 const rangeEnd = computed(() => Math.min(page.value * pageSize.value, total.value));
 
+/* ---------------- 勾选与批量删除 ---------------- */
+
+const allCurrentPageSelected = computed(() => {
+  if (!items.value.length) return false;
+  const sel = new Set(selectedIds.value);
+  return items.value.every((it) => sel.has(String(it.id)));
+});
+
+const someCurrentPageSelected = computed(() => {
+  if (!items.value.length || allCurrentPageSelected.value) return false;
+  const sel = new Set(selectedIds.value);
+  return items.value.some((it) => sel.has(String(it.id)));
+});
+
+function isLogSelected(id: string): boolean {
+  return selectedIds.value.includes(String(id));
+}
+
+function toggleSelectLog(id: string) {
+  const key = String(id);
+  const idx = selectedIds.value.indexOf(key);
+  if (idx >= 0) selectedIds.value.splice(idx, 1);
+  else selectedIds.value.push(key);
+}
+
+function toggleSelectAllCurrentPage() {
+  const pageIds = items.value.map((it) => String(it.id));
+  if (allCurrentPageSelected.value) {
+    const drop = new Set(pageIds);
+    selectedIds.value = selectedIds.value.filter((id) => !drop.has(id));
+  } else {
+    selectedIds.value = Array.from(new Set([...selectedIds.value, ...pageIds]));
+  }
+}
+
+function clearSelection() {
+  selectedIds.value = [];
+}
+
+async function removeSelected() {
+  const ids = [...selectedIds.value];
+  if (!ids.length || deleting.value) return;
+  const ok = confirm(
+    `确定删除已勾选的 ${ids.length} 条审计记录？\n\n` +
+      '删除为物理删除、不可恢复。本次清理会写入一条「清理审计日志」留痕，' +
+      '该留痕受保护，不会被再次删除。',
+  );
+  if (!ok) return;
+
+  deleting.value = true;
+  try {
+    const res = await api.batchDeleteAuditLogs(ids);
+    const deleted = Array.isArray(res?.deleted) ? res.deleted.map((id) => String(id)) : [];
+    const protectedCount = Number(res?.protectedCount || 0);
+    const deletedSet = new Set(deleted);
+
+    // 已删除的从选择里摘掉；受保护/已不存在的保留，避免用户以为它们被删了。
+    selectedIds.value = selectedIds.value.filter((id) => !deletedSet.has(id));
+
+    if (deleted.length === 0) {
+      showToast(
+        protectedCount > 0
+          ? '所选记录是「清理审计日志」留痕，受保护不可删除'
+          : '所选记录已不存在，可能已被其他人删除',
+        'error',
+      );
+      await load();
+      return;
+    }
+
+    if (protectedCount > 0) {
+      showToast(`已删除 ${deleted.length} 条，${protectedCount} 条清理留痕受保护未删除`, 'info');
+    } else {
+      showToast(`已删除 ${deleted.length} 条审计记录`, 'success');
+    }
+    if (!res?.traced) {
+      showToast('删除已完成，但清理留痕写入失败，请检查服务日志', 'error');
+    }
+
+    // 当前页被删空且不在首页时回退一页，避免停在空白页。
+    const remainingOnPage = items.value.filter((it) => !deletedSet.has(String(it.id))).length;
+    if (remainingOnPage === 0 && page.value > 1) page.value -= 1;
+    expandedId.value = '';
+    await load();
+  } catch (err: any) {
+    showToast(err?.message || '批量删除失败', 'error');
+  } finally {
+    deleting.value = false;
+  }
+}
+
 const visiblePages = computed<Array<number | '...'>>(() => {
   const tp = totalPages.value;
   const cur = page.value;
@@ -357,7 +490,8 @@ async function load() {
     items.value = res?.items || [];
     total.value = Number(res?.total || 0);
     totalPages.value = Number(res?.totalPages || 0);
-    if (Array.isArray(res?.actions) && res.actions.length) actions.value = res.actions;
+    // 动作清单以服务端为准；记录被删空时也要跟着清空，否则筛选下拉会残留死选项。
+    if (Array.isArray(res?.actions)) actions.value = res.actions;
     if (page.value > 1 && totalPages.value > 0 && page.value > totalPages.value) {
       page.value = totalPages.value;
       loading.value = false;
@@ -373,6 +507,8 @@ async function load() {
 function applyFilters() {
   page.value = 1;
   expandedId.value = '';
+  // 换筛选条件等于换了一个结果集，旧的勾选必须清空，否则会删到用户当前看不见的记录。
+  clearSelection();
   void load();
 }
 
@@ -484,6 +620,41 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.batch-bar {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(129, 140, 248, 0.34);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.batch-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: #6366f1;
+  cursor: pointer;
+  vertical-align: middle;
+}
+tr.row-selected td {
+  background: rgba(99, 102, 241, 0.08);
 }
 .mono-time {
   font-size: 12.5px;
