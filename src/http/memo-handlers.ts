@@ -3,6 +3,7 @@ import path from 'node:path';
 import * as memosDB from '../db/memos.js';
 import * as voiceStorage from '../media/voiceStorage.js';
 import { requireAuth, parseBody, sendJson, getMimeTypeFromFileName } from './server.js';
+import { UPLOAD_BODY_LIMIT, readBody } from './body-limit.js';
 import type { RequestContext, ParsedUrl } from './server.js';
 import { logger } from '../util/logger.js';
 import { dispatchMemoToAgent } from '../memo/dispatcher.js';
@@ -450,68 +451,51 @@ interface ParsedFormData {
 }
 
 async function parseMultipartForm(req: http.IncomingMessage): Promise<ParsedFormData> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
+  const body = await readBody(req, UPLOAD_BODY_LIMIT);
+  const boundary = getBoundary(req.headers['content-type'] || '');
 
-    req.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
+  if (!boundary) {
+    // Fallback: treat as JSON body
+    const json = JSON.parse(body.toString());
+    return {
+      fileName: json.file_name || 'voice.ogg',
+      fileData: json.data || '',
+      agentId: json.agent_id || 'nova',
+    };
+  }
 
-    req.on('end', () => {
-      try {
-        const body = Buffer.concat(chunks);
-        const boundary = getBoundary(req.headers['content-type'] || '');
+  // Simple multipart parsing
+  const parts = body.toString('binary').split(`--${boundary}`);
+  let fileName = 'voice.ogg';
+  let fileData = '';
+  let agentId = 'nova';
 
-        if (!boundary) {
-          // Fallback: treat as JSON body
-          const json = JSON.parse(body.toString());
-          resolve({
-            fileName: json.file_name || 'voice.ogg',
-            fileData: json.data || '',
-            agentId: json.agent_id || 'nova',
-          });
-          return;
-        }
-
-        // Simple multipart parsing
-        const parts = body.toString('binary').split(`--${boundary}`);
-        let fileName = 'voice.ogg';
-        let fileData = '';
-        let agentId = 'nova';
-
-        for (const part of parts) {
-          if (part.includes('filename=')) {
-            // Extract filename
-            const nameMatch = part.match(/filename="([^"]+)"/);
-            if (nameMatch) {
-              fileName = nameMatch[1];
-            }
-
-            // Extract file data (after double CRLF)
-            const dataStart = part.indexOf('\r\n\r\n') + 4;
-            if (dataStart > 4) {
-              const fileContent = part.slice(dataStart, part.lastIndexOf('\r\n'));
-              fileData = Buffer.from(fileContent, 'binary').toString('base64');
-            }
-          }
-
-          // Extract agent_id from form field
-          if (part.includes('name="agent_id"')) {
-            const valueMatch = part.match(/agent_id"\r\n\r\n([^\r\n]+)/);
-            if (valueMatch) {
-              agentId = valueMatch[1].trim();
-            }
-          }
-        }
-
-        resolve({ fileName, fileData, agentId });
-      } catch (err) {
-        reject(err);
+  for (const part of parts) {
+    if (part.includes('filename=')) {
+      // Extract filename
+      const nameMatch = part.match(/filename="([^"]+)"/);
+      if (nameMatch) {
+        fileName = nameMatch[1];
       }
-    });
 
-    req.on('error', reject);
-  });
+      // Extract file data (after double CRLF)
+      const dataStart = part.indexOf('\r\n\r\n') + 4;
+      if (dataStart > 4) {
+        const fileContent = part.slice(dataStart, part.lastIndexOf('\r\n'));
+        fileData = Buffer.from(fileContent, 'binary').toString('base64');
+      }
+    }
+
+    // Extract agent_id from form field
+    if (part.includes('name="agent_id"')) {
+      const valueMatch = part.match(/agent_id"\r\n\r\n([^\r\n]+)/);
+      if (valueMatch) {
+        agentId = valueMatch[1].trim();
+      }
+    }
+  }
+
+  return { fileName, fileData, agentId };
 }
 
 function getBoundary(contentType: string): string | null {

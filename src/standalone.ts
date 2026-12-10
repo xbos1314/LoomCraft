@@ -1,5 +1,6 @@
-import { loadLoomCraftEnv, getServerPort, resolveLoomCraftDataDir } from './config/env.js';
+import { loadLoomCraftEnv, getServerPort, resolveLoomCraftDataDir, isHttpsRequired, isPlaintextLoginAllowed } from './config/env.js';
 import { describeLoginCaptchaPolicy } from './auth/captcha-policy.js';
+import { describeCredentialKeyPolicy } from './auth/credential-key.js';
 import { initStandaloneRuntime, shutdownStandaloneRuntime } from './engine/bootstrap.js';
 import { startHttpServer, stopHttpServer } from './http/server.js';
 import { startChatClawWsServer, stopChatClawWsServer } from './websocket/server.js';
@@ -28,6 +29,19 @@ async function main(): Promise<void> {
     logger.info(loginPolicy.summary);
   }
   for (const hint of loginPolicy.hints) logger.info(`  note: ${hint}`);
+
+  // Credential envelope posture: which key is live, where it came from, and
+  // whether plaintext logins are still tolerated. All three decide whether a
+  // user can log in at all, so none of them may be silent.
+  logger.info(describeCredentialKeyPolicy());
+  if (!isPlaintextLoginAllowed()) {
+    logger.info('  plaintext login: refused (LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN=0)');
+  } else {
+    logger.info('  plaintext login: still accepted (set LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN=0 once every client uses HTTPS)');
+  }
+  if (isHttpsRequired()) {
+    logger.info('  https required for POST /auth (loopback exempt)');
+  }
 
   await initStandaloneRuntime();
 

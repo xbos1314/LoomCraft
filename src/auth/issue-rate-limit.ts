@@ -54,13 +54,19 @@ export interface IssueGate {
 }
 
 /**
- * Take one issuance token for `key`, or report how long to wait.
+ * Take one token for `key`, or report how long to wait.
  *
  * A limit of 0 disables the limiter entirely, which is what an operator wants
  * when something in front already handles rate limiting.
+ *
+ * `limitOverride` exists for buckets with a different budget on the same map —
+ * notably `POST /auth`, where every attempt costs one RSA private-key operation
+ * and therefore needs a ceiling of its own. Keys must stay disjoint between
+ * budgets (they are prefixed by the caller), because the bucket's capacity is
+ * read at call time.
  */
-export function takeIssueToken(key: string, now = Date.now()): IssueGate {
-  const limit = capacity();
+export function takeIssueToken(key: string, now = Date.now(), limitOverride?: number): IssueGate {
+  const limit = limitOverride ?? capacity();
   if (limit <= 0) return { ok: true, retryAfterMs: 0 };
 
   sweep(now, limit);

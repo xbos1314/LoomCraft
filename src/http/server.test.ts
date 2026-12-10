@@ -21,6 +21,30 @@ describe('files batch delete route', () => {
   });
 });
 
+describe('请求体大小上限', () => {
+  it('默认 1 MB，上传路径显式放宽', () => {
+    expect(serverSource).toContain('parseBody<UploadBody>(req, UPLOAD_BODY_LIMIT)');
+    expect(serverSource).toContain('export async function parseBody<T>(req: http.IncomingMessage, limit: number = DEFAULT_BODY_LIMIT)');
+    // 413 之后必须让客户端关连接，否则未读完的剩余字节会被当成下一个请求
+    expect(serverSource).toContain('if (err.statusCode === 413) res.setHeader("Connection", "close")');
+  });
+});
+
+describe('登录凭证信封接线', () => {
+  it('暴露公钥、按信封解密、并在页面上注入快照', () => {
+    expect(serverSource).toContain('parsedUrl.pathname === "/auth/pubkey"');
+    expect(serverSource).toContain('openCredentialEnvelope({ kid: body.kid, credential: body.credential })');
+    expect(serverSource).toContain('code: "ENCRYPTION_REQUIRED"');
+    expect(serverSource).toContain('injectCredentialKeys(raw)');
+  });
+
+  it('会话 Cookie 与安全头按连接类型决定', () => {
+    expect(serverSource).toContain('buildAuthCookie(token, isTransportSecure(req))');
+    expect(serverSource).toContain('buildClearedAuthCookie(isTransportSecure(req))');
+    expect(serverSource).toContain('applySecurityHeaders(res, req)');
+  });
+});
+
 describe('Codex 接入移除与智能体活动广播', () => {
   it('已移除 /codex/* 路由与 subscribe_codex_* 协议，保留智能体实时活动广播', () => {
     expect(serverSource).not.toContain('/codex/projects');

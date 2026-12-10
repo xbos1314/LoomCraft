@@ -5,6 +5,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { logger } from "../util/logger.js";
+import { DEFAULT_BODY_LIMIT, UPLOAD_BODY_LIMIT, readBody } from "./body-limit.js";
+import { HttpError } from "./http-error.js";
 import { generateAuthToken, getAccountIdFromAuth, generateDownloadToken, verifyAuthToken, verifyDownloadToken } from "../auth/token.js";
 import { authenticateUser, updateChatClawAccountAvatar, loadChatClawAccount, resolveChatClawStateDir, listAllowedAgentIds, canAccountAccessAgent } from "../auth/accounts.js";
 import { canUserAccessAgentWithRbac, canUserRunAgentWithProfile, canUserUseModelWithProfile, filterAllowedModelsForProfile, getUserAuthProfile, isUserActive } from "../auth/rbac.js";
@@ -15,7 +17,10 @@ import * as filesDB from "../db/files.js";
 import { getAgentConfig, getConfiguredAgentsList, initAgentConfigStore } from "../agent/agent-config-store.js";
 import { getAgentEngine } from "../engine/runtime-registry.js";
 import { getSessionStore } from "../engine/session/session-store.js";
-import { getCorsOrigins, getLoginCaptchaMode, getWebDistOverride, isTrustProxyEnabled } from "../config/env.js";
+import { getCorsOrigins, getLoginCaptchaMode, getWebDistOverride, isPlaintextLoginAllowed, isTrustProxyEnabled } from "../config/env.js";
+import { describeCredentialPublicKeys } from "../auth/credential-key.js";
+import { envelopeFailureMessage, openCredentialEnvelope } from "../auth/credential-envelope.js";
+import { applySecurityHeaders, buildAuthCookie, buildClearedAuthCookie, isPlaintextLoginRejected, isTransportSecure } from "./security.js";
 import { describeSliderCaptcha, issueSliderChallenge, verifySliderCaptcha } from "../auth/slider-captcha.js";
 import { takeIssueToken } from "../auth/issue-rate-limit.js";
 import { isLoginCaptchaRequired } from "../auth/captcha-policy.js";
@@ -181,6 +186,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
   });
 
   serverInstance = http.createServer(async (req, res) => {
+    // Transport hardening first: everything below may add headers, but nothing
+    // should be able to omit these.
+    applySecurityHeaders(res, req);
+
     // CORS headers
     const corsConfig = getCorsOrigins();
     const reqOrigin = req.headers.origin;
@@ -226,8 +235,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         handleLoginCaptchaConfig(res);
       } else if (parsedUrl.pathname === "/auth/captcha" && req.method === "GET") {
         handleLoginCaptchaChallenge(res, req);
+      } else if (parsedUrl.pathname === "/auth/pubkey" && req.method === "GET") {
+        handleAuthPubkey(res);
       } else if (parsedUrl.pathname === "/auth/logout" && req.method === "POST") {
-        res.setHeader("Set-Cookie", "loomcraft_auth_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+        res.setHeader("Set-Cookie", buildClearedAuthCookie(isTransportSecure(req)));
         sendJson(res, 200, { code: 0, data: { loggedOut: true } });
       } else if (parsedUrl.pathname === "/api/auth/me" && req.method === "GET") {
         await handleAuthMe(res, req, ctx);
@@ -539,6 +550,9 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
       }
     } catch (err) {
       if (err instanceof HttpError) {
+        // A rejected body was drained, not consumed; tell the client to close so
+        // the unread remainder cannot be mistaken for the next request.
+        if (err.statusCode === 413) res.setHeader("Connection", "close");
         sendJson(res, err.statusCode, { error: err.message });
       } else {
         logger.error(`HTTP request error: ${err}`);
@@ -656,33 +670,24 @@ export function requireAuth(ctx: RequestContext | null): RequestContext {
   return ctx;
 }
 
-export class HttpError extends Error {
-  constructor(public statusCode: number, message: string) {
-    super(message);
-  }
-}
+export { HttpError } from "./http-error.js";
 
 // ============ Request Body Parsing ============
 
-export async function parseBody<T>(req: http.IncomingMessage): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
-    });
-    req.on("end", () => {
-      try {
-        if (body) {
-          resolve(JSON.parse(body));
-        } else {
-          resolve({} as T);
-        }
-      } catch {
-        reject(new HttpError(400, "Invalid JSON"));
-      }
-    });
-    req.on("error", reject);
-  });
+/**
+ * Parse a JSON request body.
+ *
+ * `limit` defaults to `DEFAULT_BODY_LIMIT`; upload paths pass
+ * `UPLOAD_BODY_LIMIT` because they carry base64 payloads.
+ */
+export async function parseBody<T>(req: http.IncomingMessage, limit: number = DEFAULT_BODY_LIMIT): Promise<T> {
+  const raw = await readBody(req, limit);
+  if (raw.length === 0) return {} as T;
+  try {
+    return JSON.parse(raw.toString("utf8")) as T;
+  } catch {
+    throw new HttpError(400, "Invalid JSON");
+  }
 }
 
 // ============ Response Helpers ============
@@ -764,6 +769,41 @@ function resolveWebDistDir(): string {
   return candidates[0];
 }
 
+const CREDENTIAL_KEY_MARKER = /<script type="application\/json" id="lc-cred-key">[\s\S]*?<\/script>/;
+
+/**
+ * Inline the credential public keys into the SPA shell.
+ *
+ * This is a preload, not a source of truth: `GET /auth/pubkey` stays canonical
+ * and the client falls back to it whenever the snapshot is missing or stale.
+ * Inlining wins three things over a bundled key — no extra round trip before
+ * the first login, the key tracks the deployment instead of the build (the
+ * shell is `no-store`, bundles are cached for weeks), and rotation needs no
+ * front-end rebuild.
+ *
+ * `application/json` matters: the browser never executes it, so a strict CSP
+ * needs no `unsafe-inline` for this block. `<` is escaped so a crafted key can
+ * never close the tag.
+ */
+function injectCredentialKeys(html: Buffer): Buffer {
+  const text = html.toString("utf8");
+  if (!CREDENTIAL_KEY_MARKER.test(text)) return html;
+
+  let payload: string;
+  try {
+    payload = JSON.stringify(describeCredentialPublicKeys());
+  } catch (err) {
+    // An unreadable key must not take the login page down with it; the client
+    // falls back to /auth/pubkey and the server will say why on submit.
+    logger.error(`credential key injection failed: ${err instanceof Error ? err.message : String(err)}`);
+    return html;
+  }
+
+  const escaped = payload.replace(/</g, "\\u003c");
+  const block = `<script type="application/json" id="lc-cred-key">${escaped}</script>`;
+  return Buffer.from(text.replace(CREDENTIAL_KEY_MARKER, block), "utf8");
+}
+
 function handleWebConsoleStatic(res: http.ServerResponse, req: http.IncomingMessage, parsedUrl: ParsedUrl): void {
   if (parsedUrl.pathname === "/web") {
     res.writeHead(302, { Location: "/web/" });
@@ -781,8 +821,9 @@ function handleWebConsoleStatic(res: http.ServerResponse, req: http.IncomingMess
     return;
   }
   const sendFile = (filePath: string) => {
-    const buf = fs.readFileSync(filePath);
     const isHtml = filePath.endsWith(".html");
+    const raw = fs.readFileSync(filePath);
+    const buf = isHtml ? injectCredentialKeys(raw) : raw;
     res.writeHead(200, {
       "Content-Type": getMimeTypeFromFileName(filePath),
       "Content-Length": buf.length,
@@ -821,7 +862,19 @@ function getClientIp(req: http.IncomingMessage): string {
 
 function handleLoginCaptchaConfig(res: http.ServerResponse): void {
   res.setHeader("Cache-Control", "no-store");
-  sendJson(res, 200, isLoginCaptchaRequired() ? describeSliderCaptcha() : { mode: "off" });
+  const base = isLoginCaptchaRequired() ? describeSliderCaptcha() : { mode: "off" as const };
+  // The login page needs both answers before it renders: whether a puzzle is
+  // coming, and whether it is allowed to submit plaintext at all.
+  sendJson(res, 200, {
+    ...base,
+    credential_encryption: isPlaintextLoginAllowed() ? "optional" : "required",
+  });
+}
+
+/** Public halves of the credential keys. Safe to expose; `kid` is what makes rotation work. */
+function handleAuthPubkey(res: http.ServerResponse): void {
+  res.setHeader("Cache-Control", "no-store");
+  sendJson(res, 200, describeCredentialPublicKeys());
 }
 
 /** Issue a signed `{image, token}` challenge, rate-limited per client. */
@@ -855,6 +908,24 @@ function captchaFailureMessage(reason: string | undefined): string {
   return "人机验证未通过，请重新验证";
 }
 
+interface LoginBody {
+  username?: unknown;
+  password?: unknown;
+  captcha?: unknown;
+  kid?: unknown;
+  credential?: unknown;
+}
+
+/**
+ * Ceiling on envelope openings per IP per minute.
+ *
+ * Each attempt costs one RSA-3072 private-key operation. That is cheap enough
+ * for a human and expensive enough to matter: a loop of malformed envelopes
+ * would otherwise buy an unauthenticated CPU amplifier. Distinct from the
+ * captcha-issuance bucket, which bounds a different kind of work.
+ */
+const AUTH_ENVELOPE_PER_MINUTE = 120;
+
 async function handleAuth(
   res: http.ServerResponse,
   req: http.IncomingMessage,
@@ -865,9 +936,57 @@ async function handleAuth(
     return;
   }
 
-  const body = await parseBody<{ username?: unknown; password?: unknown; captcha?: unknown }>(req);
-  const username = typeof body.username === "string" ? body.username.trim() : "";
-  const password = typeof body.password === "string" ? body.password : "";
+  // Refuse plaintext logins before doing any work. Loopback is exempt inside
+  // the predicate, so local development is unaffected.
+  if (isPlaintextLoginRejected(req)) {
+    sendJson(res, 400, {
+      error: "登录必须通过 HTTPS 进行，请使用 https:// 访问",
+      code: "HTTPS_REQUIRED",
+    });
+    return;
+  }
+
+  const body = await parseBody<LoginBody>(req);
+
+  let username: string;
+  let password: string;
+
+  if (body.credential !== undefined || body.kid !== undefined) {
+    const decryptGate = takeIssueToken(`auth:${getClientIp(req)}`, Date.now(), AUTH_ENVELOPE_PER_MINUTE);
+    if (!decryptGate.ok) {
+      const retryAfter = Math.max(1, Math.ceil(decryptGate.retryAfterMs / 1000));
+      res.setHeader("Retry-After", String(retryAfter));
+      sendJson(res, 429, {
+        error: `请求过于频繁，请 ${retryAfter} 秒后再试`,
+        code: "AUTH_RATE_LIMITED",
+        retry_after: retryAfter,
+      });
+      return;
+    }
+
+    const opened = openCredentialEnvelope({ kid: body.kid, credential: body.credential });
+    if (!opened.ok) {
+      // Never fall through to the plaintext branch on failure: a bad envelope
+      // would then become a downgrade switch.
+      sendJson(res, 400, {
+        error: envelopeFailureMessage(opened.reason),
+        code: "CREDENTIAL_ENVELOPE_INVALID",
+        reason: opened.reason,
+      });
+      return;
+    }
+    username = opened.username;
+    password = opened.password;
+  } else if (isPlaintextLoginAllowed()) {
+    username = typeof body.username === "string" ? body.username.trim() : "";
+    password = typeof body.password === "string" ? body.password : "";
+  } else {
+    sendJson(res, 400, {
+      error: "当前连接无法加密登录凭证，请通过 HTTPS 访问",
+      code: "ENCRYPTION_REQUIRED",
+    });
+    return;
+  }
 
   if (!username || !password) {
     sendJson(res, 400, { error: "Missing username or password" });
@@ -950,10 +1069,7 @@ async function handleAuth(
   const { token, expiresAt } = generateAuthToken(account.accountId, account.username);
   const downloadToken = generateDownloadToken(account.accountId);
 
-  res.setHeader(
-    "Set-Cookie",
-    `loomcraft_auth_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800`,
-  );
+  res.setHeader("Set-Cookie", buildAuthCookie(token, isTransportSecure(req)));
 
   sendJson(res, 200, {
     token,
@@ -1465,7 +1581,7 @@ async function handleUploadFile(
     agent_id?: string;
   }
 
-  const body = await parseBody<UploadBody>(req);
+  const body = await parseBody<UploadBody>(req, UPLOAD_BODY_LIMIT);
 
   if (!body.data) {
     sendJson(res, 400, { error: "Missing file data (base64)" });

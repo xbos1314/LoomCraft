@@ -59,10 +59,14 @@ export async function apiRequest<T = any>(
   }
 
   if (!resp.ok) {
-    // Carry the status so callers can tell "rate limited, wait" from "broken".
+    // Carry the status so callers can tell "rate limited, wait" from "broken",
+    // plus the machine-readable `code`/`reason` so the login page can tell a
+    // rotated key from a wrong password without matching on prose.
     const err = Object.assign(new Error(json?.error || `请求失败 (${resp.status})`), {
       status: resp.status,
       retryAfter: typeof json?.retry_after === 'number' ? json.retry_after : undefined,
+      code: typeof json?.code === 'string' ? json.code : undefined,
+      reason: typeof json?.reason === 'string' ? json.reason : undefined,
     });
     if (resp.status === 401 && !options.skipAuth && token && getStoredToken() === token) {
       setStoredToken('');
@@ -101,6 +105,8 @@ export const api = {
       piece?: number;
       max_x?: number;
       tolerance?: number;
+      /** Whether `POST /auth` still accepts plaintext credentials. */
+      credential_encryption?: 'optional' | 'required';
     }>('/auth/captcha/config', { skipAuth: true }),
   /** Slider challenge: a background image, a piece image, and the token that pins the answer. */
   captchaChallenge: () =>
@@ -120,12 +126,25 @@ export const api = {
       max_x: number;
       tolerance: number;
     }>('/auth/captcha', { skipAuth: true }),
-  login: (username: string, password: string, captcha?: string) =>
-    apiRequest<any>('/auth', {
-      method: 'POST',
-      body: captcha ? { username, password, captcha } : { username, password },
-      skipAuth: true,
-    }),
+  /**
+   * Log in.
+   *
+   * When `envelope` is supplied the credentials travel sealed; the plaintext
+   * fields are omitted entirely so a proxy log never sees them. The server
+   * rejects a half-filled body rather than silently preferring one shape.
+   */
+  login: (
+    username: string,
+    password: string,
+    captcha?: string,
+    envelope?: { kid: string; credential: string },
+  ) => {
+    const body: Record<string, unknown> = envelope
+      ? { kid: envelope.kid, credential: envelope.credential }
+      : { username, password };
+    if (captcha) body.captcha = captcha;
+    return apiRequest<any>('/auth', { method: 'POST', body, skipAuth: true });
+  },
   logout: () => apiRequest<any>('/auth/logout', { method: 'POST' }),
   me: (tokenOverride?: string) => apiRequest<any>('/api/auth/me', { tokenOverride }),
 

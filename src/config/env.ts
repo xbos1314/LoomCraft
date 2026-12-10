@@ -350,3 +350,46 @@ export function isTrustProxyEnabled(): boolean {
 export function isStandaloneMode(): boolean {
   return true;
 }
+
+// ============ Login credential envelope ============
+
+/**
+ * PEM of the RSA private key used to open `POST /auth` envelopes.
+ *
+ * When empty, a keypair is generated on first boot and cached in the data
+ * directory. Every instance behind the same load balancer must share one key,
+ * otherwise a request routed to another replica cannot be decrypted.
+ */
+export function getCredentialKeyPem(): string {
+  const raw = process.env.LOOMCRAFT_CREDENTIAL_KEY || "";
+  // Env values often arrive with escaped newlines (docker-compose, k8s secrets).
+  return raw.includes("\\n") ? raw.replace(/\\n/g, "\n").trim() : raw.trim();
+}
+
+/** PEM of the previous private key, kept alive while old clients still use its `kid`. */
+export function getLegacyCredentialKeyPem(): string {
+  const raw = process.env.LOOMCRAFT_CREDENTIAL_KEY_LEGACY || "";
+  return raw.includes("\\n") ? raw.replace(/\\n/g, "\n").trim() : raw.trim();
+}
+
+/**
+ * Accept plaintext `username` / `password` on `POST /auth`.
+ *
+ * Defaults to true so an upgrade never locks anyone out: browsers without a
+ * secure context cannot encrypt, and refusing them outright is a breaking
+ * change that belongs in a major release, not a minor one.
+ */
+export function isPlaintextLoginAllowed(): boolean {
+  return readFlag("LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN", true);
+}
+
+/**
+ * Reject `POST /auth` over plaintext HTTP. Loopback is always exempt so local
+ * development keeps working.
+ *
+ * Off by default for the same upgrade-safety reason as above; turn it on once
+ * every client is served over TLS.
+ */
+export function isHttpsRequired(): boolean {
+  return readFlag("LOOMCRAFT_REQUIRE_HTTPS", false);
+}

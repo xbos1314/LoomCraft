@@ -62,18 +62,36 @@
 
 路径与字段是稳定契约，控制台与 `loomcraft-ui` 都依赖它们。
 
+**请求体上限**：所有入口统一走 `readBody()`（`src/http/body-limit.ts`），默认 **1 MB**；上传路径显式放宽到 **32 MB**（20 MB 文件经 base64 约 27 MB 文本），用户自定义小程序 API 代理为 **8 MB**。两处检查缺一不可——先按 `Content-Length` 预判，再在读取过程中累加字节数，因为分块传输（`Transfer-Encoding: chunked`）根本没有 `Content-Length`。超限返回 `413` 并带 `Connection: close`，让客户端关闭连接，否则未读完的剩余字节会被当成下一个请求；超限时已缓冲的分片立即丢弃，不会留在内存里。此前各 handler 各自 `body += chunk`，无一处设上限，单个请求即可把堆打满。
+
 ### 3.1 认证与账号
-`POST /auth`、`POST /auth/logout`、`GET /api/auth/me`、`POST /users/avatar`、`GET /users/info`
+`POST /auth`、`POST /auth/logout`、`GET /auth/pubkey`、`GET /api/auth/me`、`POST /users/avatar`、`GET /users/info`
+
+**凭证信封**（`src/auth/credential-key.ts` + `credential-envelope.ts`）：`POST /auth` 接受两种请求体，但不会同时接受一半一半——
+
+| 请求体 | 条件 | 说明 |
+| --- | --- | --- |
+| `{ kid, credential, captcha? }` | 默认优先 | `credential` 是 `{v:1,u,p,ts,n}` 的 RSA-OAEP-256 / 3072 位密文（base64url） |
+| `{ username, password, captcha? }` | 仅 `ALLOW_PLAINTEXT_LOGIN=1` | 升级兼容期保留；设为 `0` 后返回 `400 ENCRYPTION_REQUIRED` |
+
+约定：
+
+1. **解密失败绝不回落明文**。`kid` 未知、密文损坏、`ts` 超出 ±60 秒、nonce 重放，一律 `400 CREDENTIAL_ENVELOPE_INVALID` 并带 `reason`（`unknown_kid` / `decrypt_failed` / `stale_timestamp` / `replayed` / `malformed` / `missing`）。回落等于把「发个坏密文」变成降级开关。
+2. **防重放靠密文内部的 `ts` + `n`**。RSA-OAEP 每次密文都不同，所以不能比对密文，但可以原样重放；`n` 写入 `nonce-store` 的 `consumed` 表（TTL 120 秒），`ts` 限 ±60 秒。两者都在密文里，客户端改不了。
+3. **解封在限流之前**。`(IP, 用户名)` 这一维的计数键必须先从密文解出用户名，所以顺序是「传输检查 → 解封 → 限流 → 人机验证 → 账密」。代价是未认证的 RSA 私钥运算，因此单独按 IP 做 120 次/分钟令牌桶（`AUTH_RATE_LIMITED`），与验证码签发桶分开。
+4. **公钥分发**：`GET /auth/pubkey` 返回 `{ keys: [{ kid, alg, key, status }], default_kid, ttl }`，`kid` = SPKI DER 的 SHA-256 前 16 字节 base64url（跨副本稳定，且不会与密钥本身漂移）。`index.html` 下发时把同一份快照注入 `<script type="application/json" id="lc-cred-key">` 作为 Web 端预加载——零往返、跟随部署而非构建产物、且因为是 JSON 而非内联脚本，严格 CSP 下不需要 `unsafe-inline`。注入失败不影响登录，前端会回落接口。
+5. **密钥来源**：`LOOMCRAFT_CREDENTIAL_KEY`（PEM）→ `~/.loomcraft/credential-key.pem` → 自动生成（600）。`LOOMCRAFT_CREDENTIAL_KEY_LEGACY` 与「环境变量已配置但文件仍在」两种情况都会作为 `legacy` 一并暴露，供轮换期继续解开旧 `kid`。多副本必须共用同一把，否则表现为登录随机失败。
+6. **传输层**：`src/http/security.ts` 的 `isSecureRequest()` 只看 socket 对端（TLS 加密、loopback、或 `TRUST_PROXY=1` 下的 `X-Forwarded-Proto`），不看限流用的 `X-Real-IP`——否则伪造头就能冒充本机。`Secure` Cookie 按请求实际协议决定而非按环境变量，迁移期两种入口都能用；HSTS 仅在 HTTPS 且非 loopback 时下发，不含 `includeSubDomains`。
 
 登录防人机（默认启用，`LOOMCRAFT_CAPTCHA_MODE` 默认 `slider`；可设 `off`）：
 
 | 接口 | 作用 |
 | --- | --- |
-| `GET /auth/captcha/config` | 返回当前模式：启用时给出画布尺寸与容差，`off` 时只返回 `{ mode: "off" }` |
+| `GET /auth/captcha/config` | 登录页策略：启用时给出画布尺寸与容差，另带 `credential_encryption: "optional" \| "required"`，`off` 时 `mode` 为 `off` |
 | `GET /auth/captcha` | 签发一次挑战：`{ mode, background, piece_image, piece_y, piece_pad, piece_image_width, piece_image_height, token, width, height, piece, max_x, tolerance }`（两张 PNG data URL + HMAC 签名票据，5 分钟有效、一次性消费；拼图块图片含透明边距，前端按 `piece_pad` 回退定位）；按客户端 IP 令牌桶限流（默认 30 次/分钟），超限 `429 CAPTCHA_RATE_LIMITED` + `Retry-After` |
-| `POST /auth` | 请求体可带 `captcha`：base64 的 `{token, x, duration, points}` |
+| `POST /auth` | 请求体见上表，可带 `captcha`：base64 的 `{token, x, duration, points}` |
 
-`POST /auth` 的校验顺序固定为**失败限流 → 人机验证 → 账密比对**。三点约定：
+`POST /auth` 的校验顺序固定为**传输检查 → 凭证解封 → 失败限流 → 人机验证 → 账密比对**。三点约定：
 
 1. **一次性票据**：挑战校验通过后立即作废（早于密码比对），否则解一次谜题就能重放试 N 个密码。因此登录失败后前端必须重新取挑战。
 2. **限流键为 `IP` 与 `(IP, 用户名)`**，不按用户名单独计数——否则任何人几条错误密码即可定向锁死已知账号。锁定时长按 `lockMs × 2^超出次数` 递增，封顶 24 小时；登录成功清零。衰减窗口为 `max(2 × lockMs, 1h)`，**必须长于单次锁定**——若等于锁定周期，解锁那一刻 `now - lastAt` 正好满足重置条件，计数每轮归零，指数递增形同虚设（这是首版的实现缺陷）。默认配置下的稳态是：攻击者最多锁到 1 小时，之后等待解锁的时间本身超过衰减窗口，只能从头再来。客户端 IP 由 `resolveClientIp()`（`src/auth/client-ip.ts`）解析：`TRUST_PROXY=1` 时优先 `X-Real-IP`（覆盖写入，不可伪造），其次取 `X-Forwarded-For` **最右**一跳（`$proxy_add_x_forwarded_for` 下最左值由客户端提供），解析失败则回落 socket 对端，避免垃圾头变成无限计数桶。

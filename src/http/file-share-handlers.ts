@@ -5,6 +5,7 @@ import * as filesDB from '../db/files.js';
 import * as platformDB from '../db/platform.js';
 import * as fileStorage from '../media/fileStorage.js';
 import { logger } from '../util/logger.js';
+import { readBody } from './body-limit.js';
 
 export interface FileShareRequestContext {
   accountId: string;
@@ -73,32 +74,22 @@ function verifyPasscodeHashCookie(req: http.IncomingMessage, shareCode: string, 
   return timingSafeEqual(a, b);
 }
 
-function parseBody<T = Record<string, any>>(req: http.IncomingMessage): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', (chunk) => {
-      raw += chunk.toString();
-      if (raw.length > 2 * 1024 * 1024) reject(new Error('Body too large'));
+async function parseBody<T = Record<string, any>>(req: http.IncomingMessage): Promise<T> {
+  const raw = (await readBody(req)).toString('utf8');
+  if (!raw.trim()) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // Also support application/x-www-form-urlencoded from passcode HTML form
+    const params = new URLSearchParams(raw);
+    const obj: Record<string, string> = {};
+    params.forEach((v, k) => {
+      obj[k] = v;
     });
-    req.on('end', () => {
-      if (!raw.trim()) {
-        resolve({} as T);
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw) as T);
-      } catch {
-        // Also support application/x-www-form-urlencoded from passcode HTML form
-        const params = new URLSearchParams(raw);
-        const obj: Record<string, string> = {};
-        params.forEach((v, k) => {
-          obj[k] = v;
-        });
-        resolve(obj as unknown as T);
-      }
-    });
-    req.on('error', reject);
-  });
+    return obj as unknown as T;
+  }
 }
 
 function hashPasscode(passcode: string): string {

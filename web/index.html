@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>织机智造 · AI 智能体创作平台</title>
+    <!-- Server replaces this block with the live credential public keys. It is
+         application/json on purpose: the browser never executes it, so a strict
+         CSP does not need unsafe-inline for it. -->
+    <script type="application/json" id="lc-cred-key">{"keys":[],"default_kid":""}</script>
     <script>
       (function () {
         try {

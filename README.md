@@ -20,7 +20,7 @@ LoomCraft 是完全独立的单进程服务，**不依赖任何外部宿主或�
 - **文档知识库 & 云文件交付**：Markdown 协同编辑、一键转 Word（`.docx`）、AI 润色改稿、多模态预览与链接/二维码分享。
 - **权限与治理**：多用户账号级隔离、RBAC 权限矩阵、智能体独立工作区、模型服务商与主备路由管理。
 - **原生账号级安全边界**：所有工具调用由服务端强制注入身份，5 道门禁（Auth → IdentityBind → Ownership/PathSandbox → Execute → OutputGuard/Audit）；AI 生成的后端代码运行在 Node `--permission` 沙箱内。
-- **登录防护**：默认启用自托管滑块验证码（服务端绘制并栅格化为图片，不向任何第三方发请求）+ IP/账号双维度失败限流，详见[登录防护](#登录防护人机验证与失败限流)。
+- **登录防护**：默认启用自托管滑块验证码（服务端绘制并栅格化为图片，不向任何第三方发请求）+ IP/账号双维度失败限流 + 可选的凭证信封加密（浏览器用 RSA-OAEP 加密账号密码，零第三方依赖），详见[登录防护](#登录防护传输凭证加密人机验证失败限流)。
 
 ### 工具与技能
 
@@ -64,7 +64,7 @@ cp .env.example .env
 # 至少填写 LOOMCRAFT_TOKEN_SECRET（openssl rand -hex 32）
 ```
 
-> 登录人机验证默认开启（`LOOMCRAFT_CAPTCHA_MODE=slider`）。填好账号密码点「登录」后弹出滑块拼图窗口，拖动拼图块或下方滑块，松手自动验证并登录。详见[登录防护](#登录防护人机验证与失败限流)。
+> 登录人机验证默认开启（`LOOMCRAFT_CAPTCHA_MODE=slider`）。填好账号密码点「登录」后弹出滑块拼图窗口，拖动拼图块或下方滑块，松手自动验证并登录。在 HTTPS 或 localhost 下，账号密码还会先用服务端公钥加密再提交。详见[登录防护](#登录防护传输凭证加密人机验证失败限流)。
 
 ### 3. 构建并启动
 
@@ -99,20 +99,66 @@ docker compose up -d    # 默认映射 9888（compose 内固定，不受 .env �
 
 ---
 
-## 登录防护（人机验证与失败限流）
+## 登录防护（传输、凭证加密、人机验证、失败限流）
 
-`POST /auth` 是平台唯一的口令入口，因此在比对密码之前先过两道闸门。
+`POST /auth` 是平台唯一的口令入口，因此在比对密码之前先过四道闸门。
 
 ### 校验顺序
 
 ```
 POST /auth
-  ├─ 1. 失败限流   已锁定 → 429 LOGIN_THROTTLED（带 Retry-After）
-  ├─ 2. 人机验证   未通过 → 400 CAPTCHA_FAILED（reason: missing / malformed / invalid / expired / replayed / trajectory）
-  └─ 3. 账密比对   失败 → 401 INVALID_CREDENTIALS（带 attempts_remaining）
+  ├─ 0. 传输检查   明文非本机且 REQUIRE_HTTPS=1 → 400 HTTPS_REQUIRED
+  ├─ 1. 凭证解封   密文无效/超时/重放 → 400 CREDENTIAL_ENVELOPE_INVALID
+  ├─ 2. 失败限流   已锁定 → 429 LOGIN_THROTTLED（带 Retry-After）
+  ├─ 3. 人机验证   未通过 → 400 CAPTCHA_FAILED（reason: missing / malformed / invalid / expired / replayed / trajectory）
+  └─ 4. 账密比对   失败 → 401 INVALID_CREDENTIALS（带 attempts_remaining）
 ```
 
-顺序是刻意的：**限流在账密之前**，被锁的客户端无法通过响应差异判断用户名是否存在。
+顺序是刻意的：**限流在账密之前**，被锁的客户端无法通过响应差异判断用户名是否存在。凭证解封必须在限流之前——不先解出账号，就无从计算 `(IP, 用户名)` 这一维的计数。
+
+### 凭证信封加密（应用层）
+
+**定位先说清楚**：传输保密由 TLS 承担。应用层信封加密是**纵深防御**，用来降低 TLS 终止点之后的泄露面——反向代理的 `access.log`、API 网关、浏览器扩展、前端错误上报 SDK。它**不能**替代 HTTPS，也不该被当作不上 HTTPS 的理由：能改你页面脚本的攻击者，同样能把公钥换掉。
+
+**算法**：RSA-OAEP，SHA-256，MGF1-SHA256，3072 位（单次可加密 318 字节）。公钥以 SPKI base64url 下发，浏览器用 `crypto.subtle.importKey('spki', …)` 直接导入，**零依赖**。
+
+**流程**
+
+1. 页面加载时拿到公钥（见下）；
+2. 提交前把 `{"v":1,"u":账号,"p":密码,"ts":毫秒时间戳,"n":随机数}` 整体加密，请求体变成 `{ kid, credential }`，账号密码字段不再出现在明文里；
+3. 服务端按 `kid` 选私钥解密，校验时效与一次性；
+4. 解出来的账号密码走原有的限流、人机验证、argon2 比对。
+
+**公钥分发**
+
+- `GET /auth/pubkey` 是**唯一权威**：`{ keys: [{ kid, alg, key, status }], default_kid, ttl }`。
+- 服务端返回 `index.html` 时把同一份快照注入 `<script type="application/json" id="lc-cred-key">`，前端优先读它。三个好处：零额外往返；公钥跟随部署而不是跟随构建产物（`index.html` 是 `no-store`，bundle 会被缓存数周）；轮换密钥不用重新构建前端。
+- 用 `application/json` 而不是内联脚本，浏览器不会执行它，**严格 CSP 下也不需要 `unsafe-inline`**。
+- 注入只是预加载：快照缺失或 `kid` 过期时，前端会回落 `/auth/pubkey` 并自动重试一次。
+
+**防重放**（必须有）
+
+RSA-OAEP 每次加密结果不同，所以密文不能被比对，但**可以被原样重放**。没有时效校验的话，抓到一次登录请求就等于拿到一把永久钥匙。因此：
+
+- `ts` 与服务端时间差必须 ≤ 60 秒；
+- `n` 写入现有的一次性 nonce 表（TTL 120 秒），重复即拒；
+- 两者都在密文内部，攻击者改不了。
+
+**失败策略**
+
+解密失败、`kid` 未知、超时、重放，**一律 400，绝不回落明文分支**——回落等于给攻击者一个降级开关。前端在没有安全上下文时直接禁用登录按钮并说明原因，**不会**退化成 jsencrypt / node-forge 那类纯 JS 实现：它们固定 PKCS#1 v1.5 填充，有已知攻击面，比不做更糟。
+
+**密钥管理**
+
+| 来源 | 说明 |
+|---|---|
+| `LOOMCRAFT_CREDENTIAL_KEY` | 私钥 PEM（支持 `\n` 转义，方便 compose / k8s secret） |
+| `~/.loomcraft/credential-key.pem` | 未配置环境变量时读取；不存在则自动生成（权限 600） |
+| `LOOMCRAFT_CREDENTIAL_KEY_LEGACY` | 轮换期保留的旧私钥，继续服务持有旧 `kid` 的页面 |
+
+- **多实例必须共用同一把私钥**，否则负载均衡会把请求打到解不开的副本上，表现为「登录随机失败」。
+- 轮换：把新私钥写进 `LOOMCRAFT_CREDENTIAL_KEY`，旧私钥移到 `LOOMCRAFT_CREDENTIAL_KEY_LEGACY`，等存量页面自然过期后再删。
+- 启动日志会打印生效的 `kid` 与来源，`source … (generated)` 表示是自动生成的。
 
 ### 人机验证：自托管滑块拼图
 
@@ -170,6 +216,10 @@ POST /auth
 | `LOOMCRAFT_LOGIN_MAX_FAILS` | `5` | 触发首次锁定的连续失败次数（1–100） |
 | `LOOMCRAFT_LOGIN_LOCK_MS` | `900000` | 基础锁定时长（≥1000 毫秒），后续失败翻倍 |
 | `LOOMCRAFT_TRUST_PROXY` | `0` | 反代/隧道后设为 `1`，从 `X-Forwarded-For` 取客户端 IP |
+| `LOOMCRAFT_CREDENTIAL_KEY` | 空 | 凭证信封的 RSA 私钥（PEM）。为空时读取 `~/.loomcraft/credential-key.pem`，不存在则自动生成。**多实例必须填同一把** |
+| `LOOMCRAFT_CREDENTIAL_KEY_LEGACY` | 空 | 轮换期保留的旧私钥，继续解开旧 `kid` 的密文 |
+| `LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN` | `1` | 是否仍接受明文的 `username` / `password`。全量 HTTPS 后设为 `0`，此后只收密文 |
+| `LOOMCRAFT_REQUIRE_HTTPS` | `0` | 设为 `1` 后，非 HTTPS 的 `POST /auth` 直接拒绝（**本机 loopback 永久豁免**，本地开发不受影响） |
 
 > 数值型变量超出上述范围时不会报错，而是**静默回落到默认值**；启动日志里打印的是实际生效值，可用它核对。
 
@@ -181,14 +231,14 @@ login captcha: slider (every login needs a challenge) | issue: 30/min | throttle
 
 ### 按访问方式的预期
 
-只要 `LOOMCRAFT_CAPTCHA_MODE=slider`，**任何来源的登录都要过滑块**，不区分公网、局域网或本机：
+只要 `LOOMCRAFT_CAPTCHA_MODE=slider`，**任何来源的登录都要过滑块**，不区分公网、局域网或本机。凭证加密则取决于浏览器是否提供安全上下文（HTTPS 或 localhost）：
 
-| 访问方式 | 验证码 | 说明 |
+| 访问方式 | 验证码 | 凭证加密 |
 |---|---|---|
-| `https://<域名>` | 弹出 | 正常 |
-| `http://<局域网IP>` | 弹出 | 滑块不依赖安全上下文，明文入口同样可用 |
-| `http://localhost` | 弹出 | 本机访问也不例外 |
-| `http://<公网IP 或明文域名>` | 弹出 | 明文传密码本身仍不应使用，建议补 TLS |
+| `https://<域名>` | 弹出 | 加密（`crypto.subtle` 可用） |
+| `http://localhost` / `http://127.0.0.1` | 弹出 | 加密（浏览器把 loopback 视为安全上下文） |
+| `http://<局域网IP>` | 弹出 | **不可用**——浏览器在非安全上下文不暴露 `crypto.subtle`。`ALLOW_PLAINTEXT_LOGIN=1` 时明文提交并在控制台告警；设为 `0` 后登录按钮禁用并提示改用 HTTPS |
+| `http://<公网IP 或明文域名>` | 弹出 | 同上。明文传密码本身就不应使用，请补 TLS |
 
 ### 反向代理 / 隧道部署
 
@@ -221,12 +271,49 @@ location / {
 
 前置代理时还应注意：**上游端口不要直接对公网放行**。若 `http://<公网IP>:9888` 可直连，攻击者既能绕过 TLS 明文传密码，也能伪造 `X-Real-IP` / `X-Forwarded-For` 绕过限流。请用安全组或防火墙只允许代理访问该端口。
 
+### 启用 TLS（推荐）
+
+凭证加密依赖浏览器的安全上下文，而安全上下文只认 HTTPS 与 loopback。所以局域网 IP 访问想要加密，就得给反代配上证书。
+
+Caddy 最省事——公网域名自动签证书，局域网用内置 CA：
+
+```caddyfile
+# 公网域名
+loomcraft.example.com {
+    reverse_proxy 127.0.0.1:9888 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+
+# 局域网 / 内网 IP（Caddy 本地 CA，客户端信任一次即可）
+https://192.168.1.20 {
+    tls internal
+    reverse_proxy 127.0.0.1:9888 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+```
+
+配套设置：
+
+```bash
+LOOMCRAFT_TRUST_PROXY=1          # 取真实客户端 IP，否则限流会把所有人算成一个 IP
+LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN=0  # 全量切到 HTTPS 后关闭明文登录
+LOOMCRAFT_REQUIRE_HTTPS=1        # 非 HTTPS 的登录请求直接拒绝（本机豁免）
+```
+
+> HSTS 由服务端在 HTTPS 请求上自动下发（`max-age=15552000`，不含 `includeSubDomains`——自托管域名下的兄弟主机不归我们管）。`Secure` Cookie 按请求实际协议决定，而不是按环境变量，这样迁移期两种入口都能用。
+
 ### 忘记密码 / 被锁住怎么办
 
 | 情况 | 处理 |
 |---|---|
 | 自己输错太多次被锁 | 等待倒计时结束，或重启服务（计数在内存中，重启即清空） |
 | 验证码一直不过 | 滑块拼图只需拖到缺口位置，误差 5px 内都算通过；连不上时刷新页面重新取题 |
+| 登录按钮变灰、提示需要 HTTPS | 页面在非安全上下文（如 `http://192.168.x.x`）打开，浏览器不提供加密能力。改用 `https://` 或 `localhost` |
+| 提示「登录凭证已过期」 | 页面持有的公钥 `kid` 已被轮换。刷新页面即可；前端也会自动重取一次 |
 | 需要重置密码 | `node bin/loomcraft-account.js reset-password <用户名> <新密码>`（执行后若登录仍旧，重启服务重新加载账号索引） |
 
 ### 从旧版本升级
@@ -239,6 +326,8 @@ location / {
 LOOMCRAFT_CAPTCHA_MODE=off
 ```
 
+凭证加密**不会**让存量部署登不上：`LOOMCRAFT_ALLOW_PLAINTEXT_LOGIN` 默认是 `1`，HTTPS 与 localhost 下的页面自动改用密文，其余入口继续走明文。等所有客户端都通过 HTTPS 访问后，再把它设为 `0` 收口——这属于一次显式的收紧，建议放在版本升级说明里，不要跟着小版本静默生效。
+
 ---
 
 ## 数据目录
@@ -249,6 +338,7 @@ LOOMCRAFT_CAPTCHA_MODE=off
 ~/.loomcraft/
 ├── platform.db          # 用户 / RBAC / 智能体配置 / 加密模型服务商 / 审计
 ├── accounts.json        # 账号索引（唯一事实源）
+├── credential-key.pem   # 登录凭证信封的 RSA 私钥（600，未配置环境变量时自动生成）
 ├── projects.db documents.db files.db messages.db memos.db
 ├── workspaces/<agentId>/   # SOUL.md AGENTS.md IDENTITY.md MEMORY.md memory/
 ├── miniprogram/<appId>/    # 六大品类项目（app/ server/ data/ dist/）

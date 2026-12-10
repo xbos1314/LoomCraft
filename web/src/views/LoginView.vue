@@ -149,12 +149,17 @@
               </div>
             </div>
 
+            <div v-if="plaintextBlocked" class="auth-error">
+              <SvgIcon name="x-circle" :size="14" />
+              <span>{{ PLAINTEXT_BLOCKED_MESSAGE }}</span>
+            </div>
+
             <div v-if="errorMsg" class="auth-error">
               <SvgIcon name="x-circle" :size="14" />
               <span>{{ errorMsg }}</span>
             </div>
 
-            <button class="auth-submit" type="submit" :disabled="submitting">
+            <button class="auth-submit" type="submit" :disabled="submitting || plaintextBlocked">
               {{ submitting ? '正在验证...' : '登录' }}
             </button>
           </form>
@@ -191,9 +196,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { appendAuthTokenToUrl, applyTheme, loginWithPassword, sessionStore, showToast } from '../stores/session';
 import { api } from '../api/client';
+import { encryptCredentials, isCredentialEncryptionAvailable, refreshCredentialKeys } from '../api/credential';
 import BrandLogo from '../components/BrandLogo.vue';
 import SvgIcon from '../components/SvgIcon.vue';
 import SliderCaptcha from '../components/SliderCaptcha.vue';
@@ -212,6 +218,18 @@ const captchaOpen = ref(false);
 const captchaKey = ref(0);
 const dialogError = ref('');
 
+/**
+ * Credential envelope state.
+ *
+ * `encryptionAvailable` is a browser fact (secure context + Web Crypto);
+ * `encryptionRequired` is a server policy. Both matter: a page that cannot
+ * encrypt must not submit plaintext to a server that refuses it, and it must
+ * say why instead of failing on submit.
+ */
+const encryptionAvailable = ref(isCredentialEncryptionAvailable());
+const encryptionRequired = ref(false);
+const plaintextBlocked = computed(() => encryptionRequired.value && !encryptionAvailable.value);
+
 function toggleTheme() {
   applyTheme(sessionStore.theme === 'dark' ? 'light' : 'dark');
 }
@@ -220,6 +238,7 @@ onMounted(async () => {
   try {
     const config = await api.captchaConfig();
     captchaMode.value = config?.mode === 'slider' ? 'slider' : 'off';
+    encryptionRequired.value = config?.credential_encryption === 'required';
   } catch {
     // Config is advisory: if it cannot be read, keep the password-only form and
     // let the server reject the request if it actually requires a challenge.
@@ -251,6 +270,10 @@ function onSliderChange(payload: string) {
 
 async function handleSubmit() {
   errorMsg.value = '';
+  if (plaintextBlocked.value) {
+    errorMsg.value = PLAINTEXT_BLOCKED_MESSAGE;
+    return;
+  }
   const trimmedUser = username.value.trim();
   if (!trimmedUser) {
     errorMsg.value = '请输入用户名或手机号';
@@ -278,11 +301,41 @@ function describeLoginError(err: unknown): string {
   return LOGIN_ERROR_TEXT[raw] || raw || '账号或密码错误，请重试';
 }
 
+const PLAINTEXT_BLOCKED_MESSAGE =
+  '当前页面通过明文连接打开，浏览器不提供加密能力。请改用 https:// 或 localhost 访问后重试。';
+
 async function submitLogin(captcha?: string) {
   submitting.value = true;
   errorMsg.value = '';
+  const trimmedUser = username.value.trim();
   try {
-    await loginWithPassword(username.value.trim(), password.value, captcha);
+    let envelope: { kid: string; credential: string } | undefined;
+    if (encryptionAvailable.value) {
+      try {
+        envelope = await encryptCredentials(trimmedUser, password.value);
+      } catch (err) {
+        // Encryption is the point of this path: if it fails there is nothing
+        // safe to send, so stop here instead of falling back to plaintext.
+        errorMsg.value = String((err as Error)?.message || PLAINTEXT_BLOCKED_MESSAGE);
+        return;
+      }
+    }
+
+    try {
+      await loginWithPassword(trimmedUser, password.value, captcha, envelope);
+    } catch (err: any) {
+      // A rotated key leaves this page holding a stale `kid`. Refresh once and
+      // retry: the server rejected the envelope before touching the captcha
+      // ticket, so that ticket is still unused.
+      if (envelope && err?.code === 'CREDENTIAL_ENVELOPE_INVALID' && err?.reason === 'unknown_kid') {
+        await refreshCredentialKeys();
+        const retried = await encryptCredentials(trimmedUser, password.value);
+        await loginWithPassword(trimmedUser, password.value, captcha, retried);
+      } else {
+        throw err;
+      }
+    }
+
     if (!sessionStore.user) {
       throw new Error('登录状态未就绪，请刷新页面后重试');
     }

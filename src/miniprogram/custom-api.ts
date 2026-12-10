@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { ParsedUrl } from '../http/server.js';
 import { sendJson } from '../http/server.js';
+import { PROXY_BODY_LIMIT, readBody } from '../http/body-limit.js';
 import type { Miniprogram } from '../db/miniprograms.js';
 import { logger } from '../util/logger.js';
 import { getMiniprogramProjectPaths, isMiniprogramCustomApiEnabled } from './storage.js';
@@ -403,16 +404,7 @@ async function parseRequestBody(req: http.IncomingMessage): Promise<{ body: unkn
 }
 
 async function readRequestBuffer(req: http.IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on('end', () => {
-      resolve(Buffer.concat(chunks));
-    });
-    req.on('error', reject);
-  });
+  return readBody(req, PROXY_BODY_LIMIT);
 }
 
 function writeCustomApiResponse(res: http.ServerResponse, response: CustomApiResponse | undefined): void {

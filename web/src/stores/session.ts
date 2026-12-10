@@ -254,8 +254,9 @@ export async function loginWithPassword(
   username: string,
   password: string,
   captcha?: string,
+  envelope?: { kid: string; credential: string },
 ): Promise<void> {
-  const res = await api.login(username, password, captcha);
+  const res = await api.login(username, password, captcha, envelope);
   const token = String(res?.token || '').trim();
   if (!token) {
     throw new Error('服务端未返回有效登录凭证，请稍后重试');

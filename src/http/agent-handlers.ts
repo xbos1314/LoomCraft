@@ -2,6 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readBody } from './body-limit.js';
+import { HttpError } from './http-error.js';
 import {
   getAgentConfig,
   getConfiguredAgentsList,
@@ -190,28 +192,16 @@ function sendErr(res: http.ServerResponse, status: number, error: string): void 
   sendJson(res, status, { code: status, error });
 }
 
-function parseBody<T = Record<string, any>>(req: http.IncomingMessage): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk.toString();
-      if (body.length > 2 * 1024 * 1024) {
-        reject(new Error('Request body too large'));
-      }
-    });
-    req.on('end', () => {
-      if (!body.trim()) {
-        resolve({} as T);
-        return;
-      }
-      try {
-        resolve(JSON.parse(body) as T);
-      } catch {
-        reject(new Error('Invalid JSON body'));
-      }
-    });
-    req.on('error', reject);
-  });
+async function parseBody<T = Record<string, any>>(req: http.IncomingMessage): Promise<T> {
+  const raw = (await readBody(req)).toString('utf8');
+  if (!raw.trim()) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
 }
 
 /** Agent roster + data root live in `platform.db` / `<DATA_DIR>`. */

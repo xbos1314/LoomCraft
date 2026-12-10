@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireAuth, parseBody, sendJson, getMimeTypeFromFileName } from './server.js';
+import { UPLOAD_BODY_LIMIT, readBody } from './body-limit.js';
 import type { ParsedUrl, RequestContext } from './server.js';
 import { logger } from '../util/logger.js';
 import * as miniprogramDB from '../db/miniprograms.js';
@@ -972,68 +973,55 @@ export function generateMiniprogramAppId(): string {
 }
 
 async function parseMiniprogramUpload(req: http.IncomingMessage): Promise<ParsedMiniprogramUpload> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on('end', () => {
-      try {
-        const body = Buffer.concat(chunks);
-        const boundary = getMultipartBoundary(String(req.headers['content-type'] || ''));
-        if (!boundary) {
-          const payload = body.length === 0 ? {} as MiniprogramUploadBody : JSON.parse(body.toString('utf8')) as MiniprogramUploadBody;
-          if (!payload.data) {
-            throw new Error('Missing file data');
-          }
-          if (!payload.file_name) {
-            throw new Error('Missing file_name');
-          }
-          resolve({
-            fileName: payload.file_name,
-            contentType: payload.content_type,
-            buffer: Buffer.from(payload.data, 'base64'),
-          });
-          return;
-        }
+  const body = await readBody(req, UPLOAD_BODY_LIMIT);
+  const boundary = getMultipartBoundary(String(req.headers['content-type'] || ''));
 
-        const parts = body.toString('binary').split(`--${boundary}`);
-        let fileName = '';
-        let contentType = '';
-        let fileBuffer: Buffer | null = null;
+  if (!boundary) {
+    const payload = body.length === 0 ? {} as MiniprogramUploadBody : JSON.parse(body.toString('utf8')) as MiniprogramUploadBody;
+    if (!payload.data) {
+      throw new Error('Missing file data');
+    }
+    if (!payload.file_name) {
+      throw new Error('Missing file_name');
+    }
+    return {
+      fileName: payload.file_name,
+      contentType: payload.content_type,
+      buffer: Buffer.from(payload.data, 'base64'),
+    };
+  }
 
-        for (const part of parts) {
-          if (!part.includes('filename=')) {
-            continue;
-          }
-          const fileNameMatch = part.match(/filename="([^"]+)"/);
-          const contentTypeMatch = part.match(/Content-Type:\s*([^\r\n]+)/i);
-          const dataStart = part.indexOf('\r\n\r\n');
-          if (!fileNameMatch || dataStart < 0) {
-            continue;
-          }
-          fileName = fileNameMatch[1];
-          contentType = contentTypeMatch?.[1]?.trim() || '';
-          const fileContent = part.slice(dataStart + 4, part.lastIndexOf('\r\n'));
-          fileBuffer = Buffer.from(fileContent, 'binary');
-          break;
-        }
+  const parts = body.toString('binary').split(`--${boundary}`);
+  let fileName = '';
+  let contentType = '';
+  let fileBuffer: Buffer | null = null;
 
-        if (!fileBuffer || fileName.trim() === '') {
-          throw new Error('Missing file data');
-        }
+  for (const part of parts) {
+    if (!part.includes('filename=')) {
+      continue;
+    }
+    const fileNameMatch = part.match(/filename="([^"]+)"/);
+    const contentTypeMatch = part.match(/Content-Type:\s*([^\r\n]+)/i);
+    const dataStart = part.indexOf('\r\n\r\n');
+    if (!fileNameMatch || dataStart < 0) {
+      continue;
+    }
+    fileName = fileNameMatch[1];
+    contentType = contentTypeMatch?.[1]?.trim() || '';
+    const fileContent = part.slice(dataStart + 4, part.lastIndexOf('\r\n'));
+    fileBuffer = Buffer.from(fileContent, 'binary');
+    break;
+  }
 
-        resolve({
-          fileName,
-          contentType,
-          buffer: fileBuffer,
-        });
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.on('error', reject);
-  });
+  if (!fileBuffer || fileName.trim() === '') {
+    throw new Error('Missing file data');
+  }
+
+  return {
+    fileName,
+    contentType,
+    buffer: fileBuffer,
+  };
 }
 
 function getMultipartBoundary(contentType: string): string | null {
