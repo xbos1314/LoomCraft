@@ -408,6 +408,8 @@ function selectNav(tab: string, options: { replace?: boolean } = {}) {
   const nextNav: RouteKey = isValidRoute(tab) ? tab : 'dashboard';
   activeNav.value = nextNav;
   mobileNavOpen.value = false;
+  // 离开工坊就作废尚未消费的交接，避免下次从侧栏回到工坊时被拉回旧会话。
+  if (nextNav !== 'studio') studioTargetSessionId.value = '';
   syncBrowserUrl(nextNav, {
     replace: options.replace,
     query:
@@ -434,8 +436,13 @@ function openStudioWithTarget(payload: { agentId: string; model?: string; sessio
 function onStudioSessionChange(payload: { agentId: string; model?: string; sessionId?: string }) {
   studioTargetAgentId.value = payload.agentId || '';
   studioTargetModel.value = payload.model || '';
-  // 工坊已接管一次性目标会话，清空避免下次进入时又被拉回旧会话。
-  studioTargetSessionId.value = '';
+  // 只有工坊确实落到某条会话上，才撤销这次一次性交接。
+  // 切模型/切智能体途中会先 emit 一次 sessionId 为空的中间态事件，
+  // 若在这里无条件清空，工坊随后读到的 initialSessionId 已是空值，
+  // 「做同款」就只会回落到上次会话（复刻会话明明建好了却切不过去）。
+  if (String(payload.sessionId || '').trim()) {
+    studioTargetSessionId.value = '';
+  }
   if (activeNav.value === 'studio') {
     syncBrowserUrl('studio', {
       replace: true,

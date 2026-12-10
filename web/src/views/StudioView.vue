@@ -1312,6 +1312,14 @@ const emit = defineEmits<{
   (e: 'navigate', nav: string): void;
 }>();
 
+/**
+ * 一次性目标会话快照。挂载过程中智能体/模型还会经历若干中间态（并向上层 emit
+ * session-change），上层可能据此清空 initialSessionId，等到 switchAgentSession
+ * 读取 prop 时交接目标已经丢了。挂载瞬间先把它钉住，接管成功后自行清空，
+ * 保证「做同款 / 新建项目 → 精准落到服务端写入的那条会话」不被中间态抹掉。
+ */
+const pendingTargetSession = ref(String(props.initialSessionId || '').trim());
+
 const agents = ref<any[]>([]);
 const selectedAgentId = ref('');
 const sessions = ref<any[]>([]);
@@ -3317,8 +3325,9 @@ async function switchAgentSession(preferredModel?: string) {
   // A task dispatched elsewhere (plaza remix / project center create) hands over the
   // exact session it wrote to. Adopt it directly instead of guessing from the
   // session list — the new session may not be indexed yet at this instant.
-  const pending = String(props.initialSessionId || '').trim();
+  const pending = pendingTargetSession.value;
   if (pending) {
+    pendingTargetSession.value = '';
     await enterSession(pending);
     emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value, sessionId: pending });
     return;
@@ -4016,10 +4025,16 @@ watch(
   () => props.initialSessionId,
   async (sessionVal) => {
     const target = String(sessionVal || '').trim();
+    // 空值只是上层撤销交接（切模型/智能体时的中间态事件），不应打断当前会话。
     if (!target) return;
+    pendingTargetSession.value = target;
     if (!selectedAgentId.value) return;
     if (props.initialAgentId && selectedAgentId.value !== props.initialAgentId) return;
-    if (currentSessionId.value === target) return;
+    if (currentSessionId.value === target) {
+      pendingTargetSession.value = '';
+      return;
+    }
+    pendingTargetSession.value = '';
     await enterSession(target);
     emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value, sessionId: target });
   },

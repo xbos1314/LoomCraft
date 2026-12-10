@@ -503,6 +503,7 @@ import {
   showToast,
 } from '../stores/session';
 import { getProjectKindMeta, isWideViewportKind } from '../utils/projectKinds';
+import { rememberLastSession } from '../utils/session-storage';
 import SvgIcon from '../components/SvgIcon.vue';
 import DispatchOverlay from '../components/DispatchOverlay.vue';
 import QrCodeSvg from '../components/QrCodeSvg.vue';
@@ -941,6 +942,9 @@ async function submitRemix() {
     // 服务端会随响应返回它实际写入的会话；带着它跳转，工坊才能精准接管，
     // 否则工坊只能猜「该智能体的上次会话」，新会话尚未进入列表时会落空。
     const targetSessionId = String(res?.session_id || '').trim();
+    // 与项目管理「新建」保持一致：把这台会话记成该智能体的「上次会话」，
+    // 即便跳转途中的中间态事件丢掉了 sessionId，工坊也有兜底落点。
+    if (targetAgentId && targetSessionId) rememberLastSession(targetAgentId, targetSessionId);
     showToast(
       `已独立复刻项目（${newAppId}），正在进入智造工坊由智能体接手修改`,
       'success',
