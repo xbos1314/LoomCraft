@@ -20,6 +20,7 @@ import { resolveSession, SessionError } from "../session/session-service.js";
 import { noteSessionActivity } from "../session/session-activity.js";
 import { agentActivityPublisher, publishAgentActivity, withAgentActivityReplyOptions } from "../agent/activity-publisher.js";
 import { deliverOutboundMessage } from "../agent/outbound-delivery.js";
+import { createTraceBroadcaster } from "../agent/trace-broadcaster.js";
 import type { DeliveredMessage, SteerMessage, ThinkingLevel, TurnMedia } from "../engine/types.js";
 
 interface WsServerOptions {
@@ -930,6 +931,15 @@ async function dispatchToAgent(
     session_id: sessionId,
   });
 
+  // Execution-trace frames (turn_start / stream_delta+step / tool_call_* /
+  // turn_end) plus the in-memory live snapshot backing `GET .../live-trace`.
+  const trace = createTraceBroadcaster({
+    accountId,
+    agentId: resolvedAgentId,
+    sessionId,
+    send: (payload) => sendToClientByAccountId(accountId, payload),
+  });
+
   try {
     const result = await engine.runTurn({
       accountId,
@@ -940,17 +950,9 @@ async function dispatchToAgent(
       media: turnMedia,
       modelOverride: overrides?.model,
       thinkingLevelOverride: overrides?.thinkingLevel as ThinkingLevel | undefined,
-      onStreamDelta: (evt) => {
-        sendToClientByAccountId(accountId, {
-          type: "stream_delta",
-          agent_id: resolvedAgentId,
-          session_id: sessionId,
-          turn_id: evt.turnId,
-          channel: evt.channel,
-          delta: evt.delta,
-          timestamp: Date.now(),
-        });
-      },
+      onStreamDelta: (evt) => trace.onStreamDelta(evt),
+      onTurnEvent: (evt) => trace.onTurnEvent(evt),
+      onToolEvent: (evt) => trace.onToolEvent(evt),
       onActivity: (act) =>
         publishAgentActivity(accountId, resolvedAgentId, act.status, {
           toolName: act.toolName,

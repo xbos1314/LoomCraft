@@ -9,6 +9,7 @@ import { shouldDeleteLocalFileOnMessageRemoval } from '../media/filePolicy.js';
 import { deleteFileRecordByFileId } from './files.js';
 
 import { resolveLoomCraftDataDir } from '../config/env.js';
+import type { TurnExecutionTrace } from '../engine/types.js';
 
 const DB_DIR = resolveLoomCraftDataDir();
 const DB_PATH = path.join(DB_DIR, 'messages.db');
@@ -98,6 +99,10 @@ export interface Message {
   requestId?: string;
   fileId?: string;  // 文件服务器返回的文件ID
   attachments?: MessageAttachment[];
+  /** 产出该回复的回合 id（执行轨迹关联键）。 */
+  turnId?: string;
+  /** 已脱敏、已裁剪的执行轨迹（≤ 64 KB）。 */
+  trace?: TurnExecutionTrace;
   status: string;
   read: number;
   createdAt: number;
@@ -119,6 +124,10 @@ export interface CreateMessageParams {
   requestId?: string;
   fileId?: string;  // 文件服务器返回的文件ID
   attachments?: MessageAttachment[];
+  /** 回合 id，与 `turn_id` 列对应（可选，旧调用方无需改动）。 */
+  turnId?: string;
+  /** 执行轨迹摘要，序列化后写入 `trace_json`（可选）。 */
+  trace?: TurnExecutionTrace;
 }
 
 export interface QueryMessagesParams {
@@ -199,6 +208,8 @@ async function initDb(): Promise<SqlJsDatabase> {
       request_id TEXT,
       file_id TEXT,
       attachments_json TEXT,
+      turn_id TEXT,
+      trace_json TEXT,
       status TEXT NOT NULL DEFAULT 'completed',
       read INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -224,6 +235,17 @@ async function initDb(): Promise<SqlJsDatabase> {
   }
   try {
     db.run('ALTER TABLE messages ADD COLUMN attachments_json TEXT');
+  } catch {
+    // 列可能已存在，忽略错误
+  }
+  // 执行轨迹（纯增量列）：旧库缺列时补上，旧消息该列保持 NULL。
+  try {
+    db.run('ALTER TABLE messages ADD COLUMN turn_id TEXT');
+  } catch {
+    // 列可能已存在，忽略错误
+  }
+  try {
+    db.run('ALTER TABLE messages ADD COLUMN trace_json TEXT');
   } catch {
     // 列可能已存在，忽略错误
   }
@@ -263,10 +285,11 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
         ? params.attachments.filter((att) => Boolean(att && typeof att.fileUrl === 'string' && att.fileUrl.trim()))
         : [];
     const attachmentsJson = cleanAttachments.length > 0 ? JSON.stringify(cleanAttachments) : null;
+    const traceJson = serializeTraceJson(params.trace);
 
     database.run(`
-      INSERT INTO messages (id, account_id, agent_id, session_id, direction, content_type, content, file_url, cover_url, file_name, file_size, duration, request_id, file_id, attachments_json, status, read, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', 0, ?, ?)
+      INSERT INTO messages (id, account_id, agent_id, session_id, direction, content_type, content, file_url, cover_url, file_name, file_size, duration, request_id, file_id, attachments_json, turn_id, trace_json, status, read, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', 0, ?, ?)
     `, [
       id,
       params.accountId,
@@ -283,6 +306,8 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
       params.requestId ?? null,
       params.fileId ?? null,
       attachmentsJson,
+      params.turnId ? String(params.turnId) : null,
+      traceJson,
       now,
       now,
     ]);
@@ -305,6 +330,8 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
       requestId: params.requestId,
       fileId: params.fileId,
       attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
+      turnId: params.turnId || undefined,
+      trace: params.trace,
       status: 'completed',
       read: 0,
       createdAt: now,
@@ -839,9 +866,37 @@ function rowToMessage(columns: string[], values: (string | number | null)[]): Me
     requestId: row.request_id as string | undefined,
     fileId: row.file_id as string | undefined,
     attachments,
+    turnId: typeof row.turn_id === 'string' && row.turn_id ? row.turn_id : undefined,
+    trace: parseTraceJson(row.trace_json),
     status: row.status as string,
     read: row.read as number,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };
+}
+
+/** Serialises a trace for `trace_json`; failures must never block the message. */
+function serializeTraceJson(trace: TurnExecutionTrace | undefined): string | null {
+  if (!trace || typeof trace !== 'object') return null;
+  try {
+    return JSON.stringify(trace);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safe round-trip: a corrupt row degrades to "no trace" instead of breaking the
+ * whole transcript (history pages must always load).
+ */
+function parseTraceJson(raw: string | number | null | undefined): TurnExecutionTrace | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    if (!Array.isArray((parsed as TurnExecutionTrace).steps)) return undefined;
+    return parsed as TurnExecutionTrace;
+  } catch {
+    return undefined;
+  }
 }

@@ -26,8 +26,137 @@ export interface TurnMedia {
 
 export interface TurnStreamDelta {
   turnId: string;
+  /** 1-based step the delta belongs to. Optional so旧客户端/旧调用方零改动。 */
+  step?: number;
   channel: 'text' | 'thinking';
   delta: string;
+}
+
+/** 工具调用在轨迹中的语义分类（前端据此取图标与配色）。 */
+export type TraceToolCategory =
+  | 'read' // 读文件、读云文档、读技能、读上传件
+  | 'write' // 新建/覆写/批量写入文件、写云文档
+  | 'edit' // 局部替换编辑文件
+  | 'delete' // 删除文件/项目/文档
+  | 'search' // 列目录、记忆检索、联网搜索
+  | 'build' // 校验、构建、发布、导出 Word/封面
+  | 'command' // admin_exec 宿主机命令
+  | 'web' // web_fetch 抓网页
+  | 'media' // ASR 语音转写、TTS 语音合成
+  | 'memory' // 长期记忆读取/追加
+  | 'other';
+
+/** 单个文件的变更摘要；`path` 始终是相对路径或逻辑文件名。 */
+export interface TraceFileChangeSummary {
+  path: string;
+  op: 'read' | 'write' | 'edit' | 'delete' | 'list';
+  /** 如 "L1-L120" */
+  lineRange?: string;
+  addedLines?: number;
+  removedLines?: number;
+  bytes?: number;
+}
+
+/** `edit_file` 专用前后对比片段（两侧均已脱敏并截断）。 */
+export interface TraceEditDiff {
+  path: string;
+  oldText: string;
+  newText: string;
+}
+
+/** 工具调用的语义化展示模型（服务端统一生成，前端直接渲染）。 */
+export interface ToolCallPresentation {
+  category: TraceToolCategory;
+  /** 简短中文动作标题，如 "读取文件"、"批量写入 4 个文件"。 */
+  title: string;
+  /** 主目标标识，如 "app/src/App.vue"、"《产品方案.md》"、"ls -la"。 */
+  target?: string;
+  /** 工具的细分子动作，如 loomcraft_miniprogram 的 action="edit_file"。 */
+  action?: string;
+  /** 涉及的文件清单（适用于单文件与 batch_write_files）。 */
+  files?: TraceFileChangeSummary[];
+  /** edit_file 专用前后对比片段。 */
+  diff?: TraceEditDiff;
+  /** 脱敏且截断的入参摘要（点击展开查看，≤ 2000 字符）。 */
+  argsPreview?: string;
+  /** 脱敏且截断的结果摘要（单行短提示，用于卡片副标题）。 */
+  resultSummary?: string;
+  /** 脱敏且截断的详细输出（点击展开查看，≤ 3000 字符）。 */
+  resultPreview?: string;
+}
+
+export interface TraceToolCallItem {
+  /** toolCallId */
+  id: string;
+  step: number;
+  toolName: string;
+  status: 'running' | 'success' | 'error';
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  isError?: boolean;
+  presentation: ToolCallPresentation;
+}
+
+export interface TraceStepItem {
+  step: number;
+  /** 本步思考文本（持久化时单步 ≤ 8000 字符，总轨迹 ≤ 16000 字符）。 */
+  thinking?: string;
+  thinkingDurationMs?: number;
+  toolCalls: TraceToolCallItem[];
+}
+
+export interface TurnTraceSummary {
+  stepCount: number;
+  toolCallCount: number;
+  errorCount: number;
+  thinkingChars: number;
+  filesRead: number;
+  /** 含 write + edit + delete */
+  filesWritten: number;
+}
+
+/** 一条回合的执行轨迹：实时推送与落库使用同一结构。 */
+export interface TurnExecutionTrace {
+  version: 1;
+  turnId: string;
+  model?: string;
+  thinkingLevel?: string;
+  status: TurnStatus | 'running';
+  startedAt: number;
+  finishedAt?: number;
+  durationMs?: number;
+  steps: TraceStepItem[];
+  summary: TurnTraceSummary;
+  /** 若因超过 64 KB 预算裁剪了部分详情，标为 true。 */
+  truncated?: boolean;
+}
+
+/** 单工具粒度的开始/结束事件（`started` / `finished`）。 */
+export interface TurnToolEvent {
+  turnId: string;
+  step: number;
+  phase: 'started' | 'finished';
+  toolCallId: string;
+  toolName: string;
+  status: 'running' | 'success' | 'error';
+  isError?: boolean;
+  durationMs?: number;
+  presentation: ToolCallPresentation;
+  ts: number;
+}
+
+/** 回合生命周期事件（`start` / `end`）。 */
+export interface TurnLifecycleEvent {
+  turnId: string;
+  phase: 'start' | 'end';
+  model?: string;
+  thinkingLevel?: string;
+  status?: TurnStatus;
+  steps?: number;
+  usage?: TokenUsage;
+  durationMs?: number;
+  ts: number;
 }
 
 export interface DeliveredAttachment {
@@ -45,6 +174,10 @@ export interface DeliveredMessage {
   text: string;
   attachments?: DeliveredAttachment[];
   kind?: 'block' | 'final';
+  /** 产出该消息的回合 id，可空（兼容旧调用方）。 */
+  turnId?: string;
+  /** 已脱敏、已裁剪的执行轨迹，可空（纯闲聊无需展示）。 */
+  trace?: TurnExecutionTrace;
 }
 
 export interface SteerAttachmentMeta {
@@ -115,6 +248,10 @@ export interface TurnInput {
   metadata?: Record<string, unknown>;
   onStreamDelta?: (evt: TurnStreamDelta) => void;
   onActivity?: (evt: AgentActivityEvent) => void;
+  /** Turn 生命周期（start/end），用于实时轨迹卡片与落库。 */
+  onTurnEvent?: (evt: TurnLifecycleEvent) => void;
+  /** 单工具粒度的开始/结束事件。 */
+  onToolEvent?: (evt: TurnToolEvent) => void;
   onDeliverMessage?: (msg: DeliveredMessage) => Promise<void>;
   /** Pulls any mid-turn user steering messages queued for this session. */
   drainSteerMessages?: () => SteerMessage[];

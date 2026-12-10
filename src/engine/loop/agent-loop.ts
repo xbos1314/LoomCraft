@@ -11,6 +11,10 @@ import type {
   AgentActivityEvent,
   DeliveredMessage,
   SteerMessage,
+  ToolCallPresentation,
+  TraceStepItem,
+  TraceToolCallItem,
+  TurnExecutionTrace,
   TurnInput,
   TurnResult,
   TurnStatus,
@@ -18,6 +22,12 @@ import type {
 import type { ToolExecResult } from '../tools/types.js';
 import type { ToolArtifact, ToolExecutionContext } from '../tools/types.js';
 import { sharedMutex, workspaceLockKey } from '../../util/keyed-mutex.js';
+import {
+  buildTurnTrace,
+  compactTraceForStorage,
+  presentToolCallResult,
+  presentToolCallStart,
+} from './trace-presenter.js';
 
 /**
  * Tools that mutate the agent workspace. Parallel sessions of the same agent
@@ -145,6 +155,51 @@ function canonicalArgs(raw: string): string {
 }
 
 /**
+ * Trace presentation must never break a turn: a presenter bug degrades to a
+ * minimal, still-redacted-free card instead of failing the tool call.
+ */
+async function safePresentStart(
+  toolName: string,
+  argumentsJson: string,
+): Promise<ToolCallPresentation> {
+  try {
+    return await presentToolCallStart(toolName, argumentsJson || '{}');
+  } catch (err) {
+    logger.warn(`presentToolCallStart failed for ${toolName}: ${String(err)}`);
+    return { category: 'other', title: `调用 ${toolName}` };
+  }
+}
+
+async function safePresentResult(params: {
+  toolName: string;
+  argumentsJson: string;
+  content: string;
+  isError: boolean;
+  fallback: ToolCallPresentation;
+}): Promise<ToolCallPresentation> {
+  try {
+    return await presentToolCallResult({
+      toolName: params.toolName,
+      argumentsJson: params.argumentsJson || '{}',
+      content: params.content,
+      isError: params.isError,
+    });
+  } catch (err) {
+    logger.warn(`presentToolCallResult failed for ${params.toolName}: ${String(err)}`);
+    return {
+      ...params.fallback,
+      resultSummary: params.isError ? '执行失败' : '执行完成',
+    };
+  }
+}
+
+/** Short status-bar label mirroring the card title/target. */
+function runningLabel(presentation: ToolCallPresentation): string {
+  const target = presentation.target ? ` ${presentation.target}` : '';
+  return `正在${presentation.title}${target}`;
+}
+
+/**
  * Turn / Step state machine (doc 03 §2).
  *
  * One `runTurn` = one Turn; each LLM round-trip + tool round is a Step.
@@ -158,6 +213,7 @@ export class AgentLoop {
 
   async runTurn(input: TurnInput, options: { signal?: AbortSignal } = {}): Promise<TurnResult> {
     const turnId = `turn_${Date.now().toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 6)}`;
+    const turnStartedAt = Date.now();
     const store = this.deps.sessionStore;
     // Files produced by tools this turn that must reach the user as their own
     // chat message (voice bubble, image…). Keyed by path to stay idempotent when
@@ -202,6 +258,13 @@ export class AgentLoop {
       thinkingLevel,
       ts: Date.now(),
     });
+    input.onTurnEvent?.({
+      turnId,
+      phase: 'start',
+      model: modelOverride || undefined,
+      thinkingLevel,
+      ts: turnStartedAt,
+    });
     await appendEvent({
       type: 'user_message',
       turnId,
@@ -218,6 +281,8 @@ export class AgentLoop {
     let thinkingExhaustedRetries = 0;
     let nextStepThinkingLevelOverride: string | null = null;
     let transientRecoveryPrompt: string | null = null;
+    /** Per-step thinking/tool accumulation for the execution trace. */
+    const traceSteps: TraceStepItem[] = [];
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
     const loopGuard = new Map<string, { count: number; lastError: boolean }>();
     const maxSteps = this.deps.maxSteps ?? 40;
@@ -306,6 +371,11 @@ export class AgentLoop {
         const toolCalls = new Map<number, AccumulatedToolCall>();
         let thinkingBuffer = '';
         let textBuffer = '';
+        let thinkingStartedAt = 0;
+        let thinkingEndedAt = 0;
+        const markThinkingEnd = () => {
+          if (thinkingStartedAt && !thinkingEndedAt) thinkingEndedAt = Date.now();
+        };
         let stopReason = 'end_turn';
         let stepFailed: string | undefined;
         const effectiveStepThinkingLevel = nextStepThinkingLevelOverride ?? thinkingLevel;
@@ -339,13 +409,16 @@ export class AgentLoop {
           lastModelId = routed.modelId || lastModelId;
           const event = routed.event;
           if (event.type === 'thinking_delta') {
+            if (!thinkingStartedAt) thinkingStartedAt = Date.now();
             thinkingBuffer += event.delta;
-            input.onStreamDelta?.({ turnId, channel: 'thinking', delta: event.delta });
+            input.onStreamDelta?.({ turnId, step, channel: 'thinking', delta: event.delta });
           } else if (event.type === 'text_delta') {
+            markThinkingEnd();
             emitActivity('answering');
             textBuffer += event.delta;
-            input.onStreamDelta?.({ turnId, channel: 'text', delta: event.delta });
+            input.onStreamDelta?.({ turnId, step, channel: 'text', delta: event.delta });
           } else if (event.type === 'tool_call_start') {
+            markThinkingEnd();
             toolCalls.set(event.index, {
               index: event.index,
               id: event.id,
@@ -424,6 +497,17 @@ export class AgentLoop {
           ts: Date.now(),
         });
 
+        // Trace step is created only for steps that survive the recovery retry
+        // above: a wasted 50k-char thinking blob must not be persisted.
+        markThinkingEnd();
+        const traceStep: TraceStepItem = {
+          step,
+          thinking: thinkingBuffer.trim() ? thinkingBuffer : undefined,
+          thinkingDurationMs: thinkingStartedAt ? Math.max(0, (thinkingEndedAt || Date.now()) - thinkingStartedAt) : undefined,
+          toolCalls: [],
+        };
+        traceSteps.push(traceStep);
+
         if (stepFailed) {
           status = localController.signal.aborted ? 'aborted' : 'failed';
           errorMessage = stepFailed;
@@ -465,6 +549,7 @@ export class AgentLoop {
           input,
           localSignal: localController.signal,
           loopGuard,
+          traceStep,
         });
 
         for (const result of results) {
@@ -542,14 +627,48 @@ export class AgentLoop {
       errorMessage = errorMessage || '模型本轮返回了空内容，未执行任何操作';
     }
 
+    const turnFinishedAt = Date.now();
     await appendEvent({
       type: 'turn_end',
       turnId,
       status,
       error: errorMessage,
-      ts: Date.now(),
+      ts: turnFinishedAt,
     });
     await store.recordUsage(input.accountId, input.agentId, usage);
+
+    // A trace only exists when the turn actually thought or called a tool: a
+    // plain chit-chat reply must not pay any storage/rendering cost.
+    let trace: TurnExecutionTrace | undefined;
+    if (traceSteps.some((step) => Boolean(step.thinking) || step.toolCalls.length > 0)) {
+      try {
+        trace = compactTraceForStorage(
+          buildTurnTrace({
+            turnId,
+            model: lastModelId,
+            thinkingLevel,
+            status,
+            startedAt: turnStartedAt,
+            finishedAt: turnFinishedAt,
+            steps: traceSteps,
+          }),
+        );
+      } catch (err) {
+        logger.warn(`Failed to build execution trace for ${turnId}: ${String(err)}`);
+      }
+    }
+
+    input.onTurnEvent?.({
+      turnId,
+      phase: 'end',
+      model: lastModelId || undefined,
+      thinkingLevel,
+      status,
+      steps,
+      usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+      durationMs: Math.max(0, turnFinishedAt - turnStartedAt),
+      ts: turnFinishedAt,
+    });
 
     if (input.onDeliverMessage) {
       let deliverable: DeliveredMessage;
@@ -568,6 +687,8 @@ export class AgentLoop {
           text: deliveredText,
           attachments: hasAttachments ? attachments : undefined,
           kind: 'final',
+          turnId,
+          trace,
         };
       } else {
         let fallbackText: string;
@@ -587,6 +708,8 @@ export class AgentLoop {
         deliverable = {
           text: fallbackText,
           kind: 'final',
+          turnId,
+          trace,
         };
       }
       try {
@@ -640,6 +763,7 @@ export class AgentLoop {
     input: TurnInput;
     localSignal: AbortSignal;
     loopGuard: Map<string, { count: number; lastError: boolean }>;
+    traceStep?: TraceStepItem;
   }): Promise<
     Array<{
       id: string;
@@ -651,7 +775,7 @@ export class AgentLoop {
       artifacts: ToolArtifact[];
     }>
   > {
-    const { calls, ctx, localSignal, loopGuard } = params;
+    const { calls, ctx, localSignal, loopGuard, traceStep } = params;
     const concurrency = Math.max(1, this.deps.concurrency ?? getToolConcurrency());
     const results: Array<{
       id: string;
@@ -665,6 +789,37 @@ export class AgentLoop {
 
     const runOne = async (call: AccumulatedToolCall, index: number): Promise<void> => {
       const startedAt = Date.now();
+      // Presentation is built (and fully redacted) *before* execution so the UI
+      // can show "editing app/src/App.vue" while the tool is still running.
+      const startPresentation = await safePresentStart(call.name, call.argumentsJson);
+      const traceItem: TraceToolCallItem | null = traceStep
+        ? {
+            id: call.id,
+            step: ctx.step,
+            toolName: call.name,
+            status: 'running',
+            startedAt,
+            presentation: startPresentation,
+          }
+        : null;
+      if (traceStep && traceItem) traceStep.toolCalls.push(traceItem);
+      params.input.onToolEvent?.({
+        turnId: ctx.turnId,
+        step: ctx.step,
+        phase: 'started',
+        toolCallId: call.id,
+        toolName: call.name,
+        status: 'running',
+        presentation: startPresentation,
+        ts: startedAt,
+      });
+      params.input.onActivity?.({
+        status: 'tool',
+        label: runningLabel(startPresentation),
+        toolName: call.name,
+        updatedAt: startedAt,
+      });
+
       let result: ToolExecResult;
       if (localSignal.aborted) {
         result = {
@@ -701,6 +856,36 @@ export class AgentLoop {
       }
       const content = truncateToolOutput(result.content, this.deps.maxToolOutputBytes);
       const isError = Boolean(result.isError || !result.ok);
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - startedAt;
+      const finalPresentation = await safePresentResult({
+        toolName: call.name,
+        argumentsJson: call.argumentsJson,
+        content,
+        isError,
+        fallback: startPresentation,
+      });
+
+      if (traceItem) {
+        traceItem.status = isError ? 'error' : 'success';
+        traceItem.isError = isError;
+        traceItem.finishedAt = finishedAt;
+        traceItem.durationMs = durationMs;
+        traceItem.presentation = finalPresentation;
+      }
+      params.input.onToolEvent?.({
+        turnId: ctx.turnId,
+        step: ctx.step,
+        phase: 'finished',
+        toolCallId: call.id,
+        toolName: call.name,
+        status: isError ? 'error' : 'success',
+        isError,
+        durationMs,
+        presentation: finalPresentation,
+        ts: finishedAt,
+      });
+
       const key = `${call.name}:${canonicalArgs(call.argumentsJson)}`;
       const entry = loopGuard.get(key);
       if (entry) {
@@ -714,7 +899,7 @@ export class AgentLoop {
         name: call.name,
         content,
         isError,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         argumentsJson: call.argumentsJson,
         // Artifacts are only meaningful for successful calls; a failed tool must
         // not leave half-written files in the user's chat.

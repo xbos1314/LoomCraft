@@ -14,7 +14,9 @@ import {
 } from '../session/session-service.js';
 import { getSessionStore } from '../engine/session/session-store.js';
 import { getInboxManager } from '../engine/loop/inbox-manager.js';
+import { getLiveTraceStore } from '../engine/loop/live-trace-store.js';
 import { getAgentEngine } from '../engine/runtime-registry.js';
+import { getSessionForOwner } from '../db/sessions.js';
 import { logger } from '../util/logger.js';
 import type { SessionSummary } from '../session/session-service.js';
 import type { SessionStatus } from '../db/sessions.js';
@@ -215,6 +217,59 @@ export async function handleSessionQueueGet(
         paused: snapshot.paused,
         queued: snapshot.queued,
         pending_steers: snapshot.pendingSteers,
+      },
+    });
+  } catch (err) {
+    handleSessionError(res, err);
+  }
+}
+
+/**
+ * `GET /api/sessions/:id/live-trace?agent_id=…` (spec §5.4).
+ *
+ * Read-only recovery path for a page refresh mid-turn. Isolation is enforced
+ * three times over: RBAC on the agent, ownership of the conversation record,
+ * and the store key itself being `(accountId, agentId, sessionId)` — a wrong
+ * agent id can therefore never read a snapshot even by guessing a session id.
+ */
+export async function handleSessionLiveTrace(
+  res: http.ServerResponse,
+  _req: http.IncomingMessage,
+  parsedUrl: ParsedUrl,
+  ctx: RequestContext | null,
+): Promise<void> {
+  try {
+    const { accountId } = requireAuth(ctx);
+    // Accepts both `/sessions/:id/live-trace` and `/api/sessions/:id/live-trace`.
+    const match = /^\/(?:api\/)?sessions\/([^/]+)\/live-trace$/.exec(parsedUrl.pathname);
+    const sessionId = decodeURIComponent(match?.[1] || '');
+    const agentId = String(parsedUrl.searchParams.get('agent_id') || '').trim();
+    await assertAgentAccess(accountId, agentId);
+    if (!sessionId) throw new SessionError('缺少会话 id', 400, 'SESSION_REQUIRED');
+
+    // The conversation must belong to this (account, agent) pair. A miss is
+    // reported as 404 so probing someone else's session id reveals nothing.
+    const session = await getSessionForOwner(sessionId, accountId, agentId);
+    if (!session) {
+      throw new SessionError('会话不存在', 404, 'SESSION_NOT_FOUND');
+    }
+
+    const snapshot = getLiveTraceStore().getLive(accountId, agentId, sessionId);
+    sendJson(res, 200, {
+      code: 0,
+      data: {
+        live: snapshot
+          ? {
+              turnId: snapshot.turnId,
+              startedAt: snapshot.startedAt,
+              updatedAt: snapshot.updatedAt,
+              activeStep: snapshot.activeStep,
+              model: snapshot.model,
+              thinkingLevel: snapshot.thinkingLevel,
+              text: snapshot.text,
+              trace: snapshot.trace,
+            }
+          : null,
       },
     });
   } catch (err) {

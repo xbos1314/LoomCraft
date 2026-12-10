@@ -17,11 +17,21 @@ import { logger } from '../util/logger.js';
  * 2. Only attachments carry files. The client renders a `content_type: "audio"`
  *    row as a voice bubble and ignores `content`, so no Markdown link ever has
  *    to reach the user (protected `/files/...` URLs 401 without a token).
+ *
+ * Execution trace: `turn_id` / `trace` ride along with the reply so a transcript
+ * load needs no extra request. When a turn produced *only* an attachment (e.g.
+ * "here is your voice note" with no text), the trace is attached to the first
+ * attachment row — otherwise the user could never inspect what happened.
  */
 
 export interface OutboundDeliveryDeps {
   /** Websocket broadcast, injected to avoid a media → websocket import cycle. */
   send: (accountId: string, payload: Record<string, unknown>) => void;
+}
+
+interface TracePayload {
+  turnId?: string;
+  trace?: DeliveredMessage['trace'];
 }
 
 async function persistText(
@@ -30,6 +40,7 @@ async function persistText(
   sessionId: string,
   text: string,
   send: OutboundDeliveryDeps['send'],
+  tracePayload: TracePayload = {},
 ): Promise<void> {
   const savedMsg = await messageDB.createMessage({
     accountId,
@@ -38,6 +49,8 @@ async function persistText(
     direction: 'outbound',
     contentType: 'text',
     content: text,
+    turnId: tracePayload.turnId,
+    trace: tracePayload.trace,
   });
   send(accountId, {
     type: 'message',
@@ -48,6 +61,8 @@ async function persistText(
     contentType: 'text',
     content: text,
     read: savedMsg.read,
+    turn_id: tracePayload.turnId,
+    trace: tracePayload.trace,
   });
 }
 
@@ -57,6 +72,7 @@ async function persistAttachment(
   sessionId: string,
   attachment: NonNullable<DeliveredMessage['attachments']>[number],
   send: OutboundDeliveryDeps['send'],
+  tracePayload: TracePayload = {},
 ): Promise<void> {
   const contentType = (attachment.type || 'file').toLowerCase();
   const finalFileName = await filesDB.resolveAvailableFileName(accountId, attachment.fileName || 'file');
@@ -83,6 +99,8 @@ async function persistAttachment(
     fileSize,
     duration: duration > 0 ? duration : undefined,
     fileId: uploadResult.id,
+    turnId: tracePayload.turnId,
+    trace: tracePayload.trace,
   });
 
   if (uploadResult.id && !shouldSkipFilesDbRecord({
@@ -118,6 +136,8 @@ async function persistAttachment(
     fileSize: savedMsg.fileSize,
     duration: savedMsg.duration,
     read: savedMsg.read,
+    turn_id: tracePayload.turnId,
+    trace: tracePayload.trace,
   });
 }
 
@@ -132,18 +152,28 @@ export async function deliverOutboundMessage(params: {
   const sessionId = String(params.sessionId || '');
   const replyText = (message.text ?? '').trim();
   const attachments = message.attachments ?? [];
+  const trace: TracePayload = {
+    turnId: message.turnId ? String(message.turnId) : undefined,
+    trace: message.trace,
+  };
+  const hasTrace = Boolean(trace.turnId || trace.trace);
 
   if (attachments.length === 0) {
-    if (replyText) await persistText(accountId, agentId, sessionId, replyText, deps.send);
+    if (replyText) await persistText(accountId, agentId, sessionId, replyText, deps.send, trace);
     return;
   }
 
   // Text first so the voice bubble sits under its own sentence, like any chat.
-  if (replyText) await persistText(accountId, agentId, sessionId, replyText, deps.send);
+  if (replyText) {
+    await persistText(accountId, agentId, sessionId, replyText, deps.send, trace);
+  }
 
-  for (const attachment of attachments) {
+  for (const [index, attachment] of attachments.entries()) {
     try {
-      await persistAttachment(accountId, agentId, sessionId, attachment, deps.send);
+      // Attachment-only reply: the first attachment carries the trace so the
+      // panel is still reachable from the transcript.
+      const attachTrace = !replyText && index === 0 && hasTrace ? trace : {};
+      await persistAttachment(accountId, agentId, sessionId, attachment, deps.send, attachTrace);
     } catch (err) {
       // One bad file must not swallow the rest of the turn's deliverables.
       logger.error(

@@ -1,6 +1,7 @@
 import { getAgentEngine } from '../engine/runtime-registry.js';
 import { publishAgentActivity } from './activity-publisher.js';
 import { deliverOutboundMessage } from './outbound-delivery.js';
+import { createTraceBroadcaster } from './trace-broadcaster.js';
 import { sendToClientByAccountId } from '../websocket/server.js';
 import type { DeliveredMessage, ThinkingLevel, TurnInput, TurnResult } from '../engine/types.js';
 import { logger } from '../util/logger.js';
@@ -55,6 +56,15 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
   sendToClientByAccountId(accountId, { type: 'typing_start', agent_id: agentId, session_id: sessionId });
   publishAgentActivity(accountId, agentId, 'thinking', { sessionId });
 
+  // Non-chat surfaces (project / document / memo) reuse the exact same trace
+  // contract as the websocket chat: same frames, same live snapshot.
+  const trace = createTraceBroadcaster({
+    accountId,
+    agentId,
+    sessionId,
+    send: (payload) => sendToClientByAccountId(accountId, payload),
+  });
+
   try {
     const result = await getAgentEngine().runTurn({
       accountId,
@@ -69,17 +79,9 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
       onActivity: (evt) => {
         publishAgentActivity(accountId, agentId, evt.status, { toolName: evt.toolName, sessionId });
       },
-      onStreamDelta: (evt) => {
-        sendToClientByAccountId(accountId, {
-          type: 'stream_delta',
-          agent_id: agentId,
-          session_id: sessionId,
-          turn_id: evt.turnId,
-          channel: evt.channel,
-          delta: evt.delta,
-          timestamp: Date.now(),
-        });
-      },
+      onStreamDelta: (evt) => trace.onStreamDelta(evt),
+      onTurnEvent: (evt) => trace.onTurnEvent(evt),
+      onToolEvent: (evt) => trace.onToolEvent(evt),
       onDeliverMessage: options.deliver
         ? async (msg) => {
             await options.deliver!(msg);

@@ -12,6 +12,7 @@ import type * as MessageDBModule from '../db/message.js';
 import type * as SessionsDBModule from '../db/sessions.js';
 import type * as StoreModule from '../engine/session/session-store.js';
 import type * as RegistryModule from '../engine/runtime-registry.js';
+import type * as LiveStoreModule from '../engine/loop/live-trace-store.js';
 
 /**
  * Conversation management over HTTP. The invariants that matter to the UI:
@@ -29,6 +30,7 @@ let messageDB: typeof MessageDBModule;
 let sessionsDB: typeof SessionsDBModule;
 let storeMod: typeof StoreModule;
 let registry: typeof RegistryModule;
+let liveStoreMod: typeof LiveStoreModule;
 
 let dataDir = '';
 let busyKeys = new Set<string>();
@@ -81,6 +83,8 @@ beforeEach(async () => {
   sessionsDB = await import('../db/sessions.js');
   messageDB = await import('../db/message.js');
   registry = await import('../engine/runtime-registry.js');
+  // Imported before the handlers so both resolve the same singleton instance.
+  liveStoreMod = await import('../engine/loop/live-trace-store.js');
   server = await import('./server.js');
   handlers = await import('./session-handlers.js');
 
@@ -110,6 +114,7 @@ beforeEach(async () => {
 afterEach(() => {
   registry?.setAgentEngine(null);
   storeMod?.setSessionStoreForTests(null);
+  liveStoreMod?.getLiveTraceStore().reset();
   platformDB?.resetPlatformDbCacheForTests();
   if (prevDataDir === undefined) delete process.env.LOOMCRAFT_DATA_DIR;
   else process.env.LOOMCRAFT_DATA_DIR = prevDataDir;
@@ -326,5 +331,166 @@ describe('session HTTP API', () => {
       await handlers.resolveRequestSession({ accountId: ACCOUNT, agentId: AGENT, sessionId: created }),
     ).toBe(created);
     expect(await sessionsDB.countSessions({ accountId: ACCOUNT, agentId: AGENT, status: 'all' })).toBe(1);
+  });
+});
+
+describe('GET /api/sessions/:id/live-trace', () => {
+  const livePath = (sessionId: string) => `/api/sessions/${sessionId}/live-trace`;
+
+  async function getLiveTrace(
+    sessionId: string,
+    agentId: string,
+    ctx: ServerModule.RequestContext | null,
+    pathname = livePath(sessionId),
+  ) {
+    const mock = createMockRes();
+    await handlers.handleSessionLiveTrace(
+      mock.res,
+      createMockReq(),
+      parsed(pathname, { agent_id: agentId }),
+      ctx,
+    );
+    return mock;
+  }
+
+  it('returns live:null for an idle conversation', async () => {
+    const id = await createViaApi('空闲会话');
+    const mock = await getLiveTrace(id, AGENT, asOwner());
+    expect(mock.getStatus()).toBe(200);
+    expect(mock.getJson()).toEqual({ code: 0, data: { live: null } });
+  });
+
+  it('returns the running snapshot with thinking, text and tool cards', async () => {
+    const id = await createViaApi('运行中会话');
+    const store = liveStoreMod.getLiveTraceStore();
+    store.startTurn({
+      accountId: ACCOUNT,
+      agentId: AGENT,
+      sessionId: id,
+      turnId: 'turn_live_1',
+      model: 'deepseek/deepseek-chat',
+      thinkingLevel: 'medium',
+      startedAt: 1000,
+    });
+    store.appendDelta({
+      accountId: ACCOUNT,
+      agentId: AGENT,
+      sessionId: id,
+      turnId: 'turn_live_1',
+      step: 1,
+      channel: 'thinking',
+      delta: '先检查项目目录结构…',
+    });
+    store.upsertTool({
+      accountId: ACCOUNT,
+      agentId: AGENT,
+      sessionId: id,
+      turnId: 'turn_live_1',
+      step: 1,
+      toolCallId: 'call_01',
+      toolName: 'loomcraft_miniprogram',
+      status: 'running',
+      presentation: {
+        category: 'edit',
+        title: '编辑项目文件',
+        action: 'edit_file',
+        target: 'app/src/App.vue',
+        files: [{ path: 'app/src/App.vue', op: 'edit', addedLines: 12, removedLines: 4 }],
+      },
+    });
+    store.appendDelta({
+      accountId: ACCOUNT,
+      agentId: AGENT,
+      sessionId: id,
+      turnId: 'turn_live_1',
+      step: 1,
+      channel: 'text',
+      delta: '已经完成首页布局',
+    });
+
+    try {
+      const mock = await getLiveTrace(id, AGENT, asOwner());
+      expect(mock.getStatus()).toBe(200);
+      const live = mock.getJson().data.live;
+      expect(live).toMatchObject({
+        turnId: 'turn_live_1',
+        activeStep: 1,
+        model: 'deepseek/deepseek-chat',
+        text: '已经完成首页布局',
+      });
+      expect(live.trace.steps[0].thinking).toContain('先检查项目目录结构');
+      expect(live.trace.steps[0].toolCalls[0].presentation.target).toBe('app/src/App.vue');
+
+      // Serving the bare `/sessions/...` prefix must behave identically.
+      const legacy = await getLiveTrace(id, AGENT, asOwner(), `/sessions/${id}/live-trace`);
+      expect(legacy.getStatus()).toBe(200);
+      expect(legacy.getJson().data.live.turnId).toBe('turn_live_1');
+    } finally {
+      store.clear(ACCOUNT, AGENT, id);
+    }
+  });
+
+  it('hides a snapshot as soon as the turn ends', async () => {
+    const id = await createViaApi('刚结束的会话');
+    const store = liveStoreMod.getLiveTraceStore();
+    store.startTurn({ accountId: ACCOUNT, agentId: AGENT, sessionId: id, turnId: 'turn_live_2' });
+    store.finishTurn({
+      accountId: ACCOUNT,
+      agentId: AGENT,
+      sessionId: id,
+      turnId: 'turn_live_2',
+      status: 'completed',
+      durationMs: 1200,
+    });
+    try {
+      const mock = await getLiveTrace(id, AGENT, asOwner());
+      expect(mock.getJson().data.live).toBeNull();
+    } finally {
+      store.clear(ACCOUNT, AGENT, id);
+    }
+  });
+
+  it('rejects anonymous callers and agents the caller does not own', async () => {
+    const id = await createViaApi();
+
+    const anonymous = await getLiveTrace(id, AGENT, null);
+    expect(anonymous.getStatus()).toBe(401);
+
+    const missingAgent = await getLiveTrace(id, '', asOwner());
+    expect(missingAgent.getStatus()).toBe(400);
+    expect(missingAgent.getJson().code).toBe('AGENT_REQUIRED');
+
+    const outsider = await getLiveTrace(id, AGENT, { accountId: 'acc_outsider', username: 'other' });
+    expect(outsider.getStatus()).toBe(403);
+    expect(outsider.getJson().code).toBe('AGENT_FORBIDDEN');
+  });
+
+  it('never leaks another account’s conversation, even through an agent it owns', async () => {
+    const foreignSession = await createViaApi('账号 A 的会话');
+
+    // Give the outsider a legitimate agent of its own: RBAC passes, so only the
+    // (accountId, agentId, sessionId) triple can stop the read.
+    await platformDB.upsertManagedAgent({
+      id: 'milo_outsider',
+      name: '外账号智能体',
+      workspaceDir: path.join(dataDir, 'workspaces', 'milo_outsider'),
+      modelRef: 'deepseek/deepseek-v4-flash',
+    });
+    await platformDB.upsertAgentMetadata({ agentId: 'milo_outsider', ownerAccountId: 'acc_outsider' });
+
+    const store = liveStoreMod.getLiveTraceStore();
+    store.startTurn({ accountId: ACCOUNT, agentId: AGENT, sessionId: foreignSession, turnId: 'turn_private' });
+
+    try {
+      const probe = await getLiveTrace(foreignSession, 'milo_outsider', {
+        accountId: 'acc_outsider',
+        username: 'other',
+      });
+      expect(probe.getStatus()).toBe(404);
+      expect(probe.getJson().code).toBe('SESSION_NOT_FOUND');
+      expect(JSON.stringify(probe.getJson())).not.toContain('turn_private');
+    } finally {
+      store.clear(ACCOUNT, AGENT, foreignSession);
+    }
   });
 });

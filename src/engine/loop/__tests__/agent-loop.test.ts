@@ -180,7 +180,11 @@ describe('AgentLoop (turn/step state machine)', () => {
     expect(result.finalText).toBe('你好，很高兴见到你');
     expect(result.steps).toBe(1);
     expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 5 });
-    expect(delivered).toEqual([{ text: '你好，很高兴见到你', kind: 'final' }]);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ text: '你好，很高兴见到你', kind: 'final' });
+    // A plain reply carries its turn id but no trace: nothing was thought or run.
+    expect(delivered[0].turnId).toMatch(/^turn_/);
+    expect(delivered[0].trace).toBeUndefined();
     expect(activities).toContain('answering');
     expect(activities[activities.length - 1]).toBe('succeeded');
 
@@ -559,6 +563,133 @@ describe('AgentLoop (turn/step state machine)', () => {
     expect(result.status).toBe('completed');
     expect(delivered[0].text).toContain('1 个工具操作');
     expect(delivered[0].text).not.toContain('任务已处理完成');
+  });
+
+  it('emits turn lifecycle, stepped deltas and per-tool events, then delivers a complete trace', async () => {
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        yield { event: { type: 'thinking_delta', delta: '先看看项目结构' }, modelId: 'test/model' };
+        for (const event of toolCallReply([
+          { index: 0, id: 'call_a', name: 'read_file', args: '{"path":"app/src/App.vue"}' },
+          { index: 1, id: 'call_b', name: 'read_file', args: '{"path":"server/index.js"}' },
+        ])) yield event;
+        return;
+      }
+      yield { event: { type: 'thinking_delta', delta: '两个文件都读完了' }, modelId: 'test/model' };
+      for (const event of textReply('页面结构没问题')) yield event;
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const turnEvents: Array<{ phase: string; status?: string; steps?: number; turnId: string }> = [];
+    const deltas: Array<{ step?: number; channel: string }> = [];
+    const toolEvents: Array<{ phase: string; toolCallId: string; status: string; target?: string; durationMs?: number }> = [];
+    const loop = makeLoop(router, makeExecutor(async ({ args }) => ({ ok: true, content: `content of ${args.path}` })));
+
+    const result = await loop.runTurn(
+      input({
+        accountId,
+        agentId,
+        text: '检查一下项目',
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+        onTurnEvent: (evt) => turnEvents.push(evt as any),
+        onStreamDelta: (evt) => deltas.push({ step: evt.step, channel: evt.channel }),
+        onToolEvent: (evt) => toolEvents.push({ ...evt, target: evt.presentation.target }),
+      }),
+    );
+
+    expect(result.steps).toBe(2);
+
+    // ---- lifecycle: start first, end last, both carrying the same turn id ----
+    expect(turnEvents[0]).toMatchObject({ phase: 'start', turnId: result.turnId });
+    expect(turnEvents[turnEvents.length - 1]).toMatchObject({
+      phase: 'end',
+      turnId: result.turnId,
+      status: 'completed',
+      steps: 2,
+    });
+    expect(turnEvents.filter((e) => e.phase === 'start')).toHaveLength(1);
+    expect(turnEvents.filter((e) => e.phase === 'end')).toHaveLength(1);
+
+    // ---- deltas carry their step so the UI can group them ----
+    expect(deltas.filter((d) => d.channel === 'thinking').map((d) => d.step)).toEqual([1, 2]);
+    expect(deltas.filter((d) => d.channel === 'text').every((d) => d.step === 2)).toBe(true);
+
+    // ---- per-tool events: every start is followed by exactly one finish ----
+    expect(toolEvents.map((e) => `${e.phase}:${e.toolCallId}`)).toEqual([
+      'started:call_a',
+      'started:call_b',
+      'finished:call_a',
+      'finished:call_b',
+    ]);
+    expect(toolEvents.filter((e) => e.phase === 'started').every((e) => e.status === 'running')).toBe(true);
+    expect(toolEvents.filter((e) => e.phase === 'finished').every((e) => e.status === 'success')).toBe(true);
+    expect(toolEvents.map((e) => e.target)).toEqual([
+      'app/src/App.vue',
+      'server/index.js',
+      'app/src/App.vue',
+      'server/index.js',
+    ]);
+    expect(toolEvents.filter((e) => e.phase === 'finished').every((e) => typeof e.durationMs === 'number')).toBe(true);
+
+    // ---- delivered trace ----
+    const trace = delivered[0].trace!;
+    expect(trace).toBeDefined();
+    expect(trace.version).toBe(1);
+    expect(trace.turnId).toBe(result.turnId);
+    expect(trace.status).toBe('completed');
+    expect(trace.steps).toHaveLength(2);
+    expect(trace.steps[0].thinking).toContain('先看看项目结构');
+    expect(trace.steps[0].toolCalls.map((c) => c.presentation.target)).toEqual([
+      'app/src/App.vue',
+      'server/index.js',
+    ]);
+    expect(trace.steps[1].toolCalls).toHaveLength(0);
+    expect(trace.summary).toMatchObject({
+      stepCount: 2,
+      toolCallCount: 2,
+      errorCount: 0,
+      filesRead: 2,
+      filesWritten: 0,
+    });
+    expect(trace.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('keeps the discarded thinking-exhausted step out of the trace while still streaming it live', async () => {
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        yield { event: { type: 'thinking_delta', delta: '长篇废思考'.repeat(50) }, modelId: 'deepseek/deepseek-flash' };
+        yield { event: { type: 'usage', inputTokens: 1000, outputTokens: 16384 }, modelId: 'deepseek/deepseek-flash' };
+        yield { event: { type: 'done', stopReason: 'max_tokens' }, modelId: 'deepseek/deepseek-flash' };
+        return;
+      }
+      yield { event: { type: 'thinking_delta', delta: '直接处理' }, modelId: 'deepseek/deepseek-flash' };
+      for (const event of textReply('已直接完成修改')) yield event;
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const liveDeltas: Array<{ step?: number; channel: string }> = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const result = await loop.runTurn(
+      input({
+        text: '按照图片重新优化',
+        onDeliverMessage: async (msg) => delivered.push(msg),
+        onStreamDelta: (evt) => liveDeltas.push({ step: evt.step, channel: evt.channel }),
+      }),
+    );
+
+    expect(result.status).toBe('completed');
+    // Live UI saw the wasted thinking (step 1) — it must not look frozen.
+    expect(liveDeltas.some((d) => d.step === 1 && d.channel === 'thinking')).toBe(true);
+
+    // ...but persistence only keeps the successful step 2.
+    const trace = delivered[0].trace!;
+    expect(trace.steps).toHaveLength(1);
+    expect(trace.steps[0].step).toBe(2);
+    expect(trace.steps[0].thinking).toBe('直接处理');
+    expect(JSON.stringify(trace)).not.toContain('长篇废思考');
+    expect(trace.summary.thinkingChars).toBe(4);
   });
 });
 

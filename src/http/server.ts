@@ -24,6 +24,7 @@ import {
   handleSessionCreate,
   handleSessionDelete,
   handleSessionList,
+  handleSessionLiveTrace,
   handleSessionQueueGet,
   handleSessionUpdate,
 } from "./session-handlers.js";
@@ -368,6 +369,13 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         await handleSessionCreate(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/sessions\/[^/]+\/queue$/) && req.method === "GET") {
         await handleSessionQueueGet(res, req, parsedUrl, ctx);
+      } else if (
+        parsedUrl.pathname.match(/^(?:\/api)?\/sessions\/[^/]+\/live-trace$/) &&
+        req.method === "GET"
+      ) {
+        // Read-only recovery path for a refresh mid-turn. Both `/api/...` (web /
+        // mobile) and the bare `/sessions/...` family are served by one handler.
+        await handleSessionLiveTrace(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/sessions\/[^/]+$/) && req.method === "PATCH") {
         await handleSessionUpdate(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/sessions\/[^/]+$/) && req.method === "DELETE") {
