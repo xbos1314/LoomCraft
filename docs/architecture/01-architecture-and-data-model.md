@@ -86,6 +86,8 @@
 
 `GET /health` 返回进程存活与运行时模式，是外部守护与探活的唯一入口。
 
+**审计日志访问控制**：`GET /api/admin/audit-logs` 由独立权限 `audit:view` 门禁，与 `system:view` 分离——审核员持有 `system:view` 只能看到概览里的近期留痕摘要，进入审计日志页需要 `audit:view`（默认仅超级管理员的 `*` 覆盖）。查询参数：`page`、`page_size`、`q`（模糊匹配操作人 / 动作 / 对象 ID / 详情 JSON）、`action`（精确动作码）、`action_prefix`（按 `前缀.` 归类，与 `action` 互斥且精确值优先）、`start_time` / `end_time`（毫秒或 ISO 字符串）。响应附 `actions` 动作清单（含出现次数），前端据此生成类别与动作筛选下拉，不在前端硬编码枚举。
+
 ---
 
 ## 4. WebSocket 契约（`/ws`）

@@ -125,6 +125,18 @@ export type SessionEvent =
 
 思考耗尽自救重试（`isThinkingExhausted`）期间：实时流照常推送（用户看到"正在降级重试"，不会以为卡死），但**被丢弃那一步的废思考不写入 `traceSteps`**，持久化轨迹只保留恢复后的成功步。
 
+### 2.5 派发与跳转契约（任务派发 → 工坊接管）
+
+任何"在别处发起任务、跳转到工坊继续"的入口，都必须满足同一条契约，否则用户会落到无关会话：
+
+1. 服务端在**派发时**就确定会话，并在响应体返回 `session_id`。
+   - `POST /api/projects`（`mode: 'ai'`）：`session_id` 为 `__new__` 或省略时 `createSession()` 新建；显式 id 则复用并继承上下文。
+   - `POST /api/miniprogram/:appId/revise`：返回本次优化实际写入的会话。
+   - `POST /api/projects/:appId/remix`（做同款）：**始终新建一条独立会话**，复刻项目的改造需求不会混进智能体上一次的对话。
+2. 前端拿到响应后用 `sessionId` 走 `open-studio` → `StudioView.initialSessionId`，工坊据此 `enterSession(id)` 精准接管。
+3. 前端在等待期间显示提交中遮罩（`web/src/components/DispatchOverlay.vue`），从"点击提交"到"跳转完成"之间不允许再点第二次。
+4. `loomcraft:lastSession:<agentId>`（`web/src/utils/session-storage.ts`）只是**兜底**：仅在没有显式 `sessionId` 时用于恢复"上次看的那条会话"。它不可作为派发跳转的唯一依据——新会话可能尚未进入会话列表索引。
+
 ---
 
 ## 3. Context Builder（`src/engine/context/prompt-builder.ts`）
