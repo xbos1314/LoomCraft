@@ -3,6 +3,7 @@ import { publishAgentActivity } from './activity-publisher.js';
 import { deliverOutboundMessage } from './outbound-delivery.js';
 import { createTraceBroadcaster } from './trace-broadcaster.js';
 import { sendToClientByAccountId } from '../websocket/server.js';
+import { resolveSession } from '../session/session-service.js';
 import type { DeliveredMessage, ThinkingLevel, TurnInput, TurnResult } from '../engine/types.js';
 import { logger } from '../util/logger.js';
 
@@ -50,8 +51,17 @@ async function defaultDeliver(
 export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnResult> {
   const { accountId, source } = options;
   const agentId = String(options.agentId || '').trim();
-  const sessionId = String(options.sessionId || '').trim();
   if (!agentId) throw new Error('agentId is required');
+
+  // The engine falls back to the agent's *active* session when no id is given, but
+  // delivery and every trace frame use this value. If the two disagree, the reply
+  // is persisted with `session_id = NULL` — an orphan row that disappears on the
+  // next transcript load. So pin the conversation down before the turn starts.
+  let sessionId = String(options.sessionId || '').trim();
+  if (!sessionId) {
+    const resolved = await resolveSession({ accountId, agentId, requested: '' });
+    sessionId = resolved.id;
+  }
 
   sendToClientByAccountId(accountId, { type: 'typing_start', agent_id: agentId, session_id: sessionId });
   publishAgentActivity(accountId, agentId, 'thinking', { sessionId });
@@ -69,7 +79,7 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
     const result = await getAgentEngine().runTurn({
       accountId,
       agentId,
-      sessionId: sessionId || undefined,
+      sessionId,
       projectId: options.projectId,
       text: options.text,
       source,

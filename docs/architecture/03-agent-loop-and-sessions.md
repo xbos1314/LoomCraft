@@ -133,9 +133,11 @@ export type SessionEvent =
    - `POST /api/projects`（`mode: 'ai'`）：`session_id` 为 `__new__` 或省略时 `createSession()` 新建；显式 id 则复用并继承上下文。
    - `POST /api/miniprogram/:appId/revise`：返回本次优化实际写入的会话。
    - `POST /api/projects/:appId/remix`（做同款）：**始终新建一条独立会话**，复刻项目的改造需求不会混进智能体上一次的对话。
+   - 新建的会话一律用**项目名**作 `titleSource: 'manual'` 标题；留空会在会话列表里显示成「未命名」。
 2. 前端拿到响应后用 `sessionId` 走 `open-studio` → `StudioView.initialSessionId`，工坊据此 `enterSession(id)` 精准接管。
 3. 前端在等待期间显示提交中遮罩（`web/src/components/DispatchOverlay.vue`），从"点击提交"到"跳转完成"之间不允许再点第二次。
 4. `loomcraft:lastSession:<agentId>`（`web/src/utils/session-storage.ts`）只是**兜底**：仅在没有显式 `sessionId` 时用于恢复"上次看的那条会话"。它不可作为派发跳转的唯一依据——新会话可能尚未进入会话列表索引。
+5. **会话 id 必须一路传到落库**。`runSurfaceTurn` 在回合开始前把 `sessionId` 解析成一个具体 id，引擎、`deliverOutboundMessage`、`typing_*` 与轨迹帧全部共用它。任何一环拿到空 id，回复都会以 `session_id = NULL` 写入 `messages`——实时流可能还在，但刷新后这条回复会从转录里消失（`queryMessages` 永远匹配不到 NULL 行）。派发方漏传 `sessionId` 时，引擎会退回智能体的「当前活跃会话」，造成串台 + 孤儿回复。
 
 ---
 
@@ -197,3 +199,6 @@ export type SessionEvent =
 | 轨迹安全 | `sk-…` 与 `LOOMCRAFT_TOKEN_SECRET` 值不出现在 presentation；宿主机数据目录与 home 前缀被剥离 |
 | 轨迹持久化 | `turn_id` / `trace_json` 往返一致；旧消息（无轨迹）读取不报错 |
 | 轨迹隔离 | 账号 B 即便拥有自己的智能体，读账号 A 的会话 `live-trace` 也返回 404；快照按三元组隔离 |
+| 派发会话钉死 | `runSurfaceTurn` 未拿到 `sessionId` 时先 `resolveSession` 定死具体 id，该 id 同时用于 `runTurn`、投递、`typing_*` 与活动广播；显式 id 不被重新解析 |
+| 派发透传 | `dispatchMiniprogramCreate/Edit/ContextToAgent` 三种派发都把 `sessionId` 传给 `runSurfaceTurn`，且 project 回合按 `app_id` 串行 |
+| 复刻会话命名 | 复刻（含无 prompt 的上下文分支）新建的会话标题等于新项目名、`project_id` 等于新 appId，入站交接消息 `sessionId` 与会话一致 |

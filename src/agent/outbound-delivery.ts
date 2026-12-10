@@ -150,6 +150,12 @@ export async function deliverOutboundMessage(params: {
 }): Promise<void> {
   const { accountId, agentId, message, deps } = params;
   const sessionId = String(params.sessionId || '');
+  if (!sessionId) {
+    // Last-resort guard. An empty id is persisted as NULL, producing a reply that no
+    // transcript query can ever find — it looks like the answer vanished on refresh.
+    // runSurfaceTurn resolves the conversation up front, so reaching here is a bug.
+    logger.error(`deliverOutboundMessage without sessionId (${accountId}/${agentId}) — reply would be orphaned`);
+  }
   const replyText = (message.text ?? '').trim();
   const attachments = message.attachments ?? [];
   const trace: TracePayload = {

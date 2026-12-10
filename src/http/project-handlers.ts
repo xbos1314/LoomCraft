@@ -671,7 +671,8 @@ export async function handleProjectCreate(
   const requestedSessionId = String(body.session_id || '').trim();
   let createSessionId = '';
   if (!requestedSessionId || requestedSessionId === '__new__') {
-    const created = await createSessionRecord({ accountId: authCtx.accountId, agentId });
+    // 新会话直接用项目名做标题，避免会话列表里出现一条「未命名」。
+    const created = await createSessionRecord({ accountId: authCtx.accountId, agentId, title: name });
     createSessionId = created.id;
   } else {
     const resolved = await resolveSession({
@@ -1034,8 +1035,14 @@ export async function handleProjectRemix(
 
   // 做同款独立开一条会话：复刻项目的改造需求不应混进智能体上次的对话，
   // 也让前端能拿着 session_id 精准跳转（与「新建项目」保持一致）。
+  // 标题直接取新项目名，否则会话列表里只会显示一条「未命名」。
   const remixSession =
-    (await createSessionRecord({ accountId: authCtx.accountId, agentId: resolvedAgentId }).catch(() => null)) ??
+    (await createSessionRecord({
+      accountId: authCtx.accountId,
+      agentId: resolvedAgentId,
+      title: finalName,
+      projectId: newAppId,
+    }).catch(() => null)) ??
     // 兜底：建会话失败时退回最近活跃会话，至少不丢派发。
     (await resolveSession({ accountId: authCtx.accountId, agentId: resolvedAgentId, requested: '' }).catch(() => null));
   const remixSessionId = remixSession?.id || '';
@@ -1122,6 +1129,8 @@ export async function handleProjectRemix(
       contentType: 'miniprogram_context_request',
       content: msgContent,
     });
+    // 与新建/追改两个入口一致：记一次会话活动，既推进排序也在标题为空时兜底命名。
+    await noteSessionActivity({ sessionId: remixSessionId, direction: 'inbound', content: finalName });
     sendToClientByAccountId(authCtx.accountId, {
       type: 'message',
       id: savedMsg.id,
@@ -1139,6 +1148,9 @@ export async function handleProjectRemix(
       summary: created.summary,
       kind: sourceProject.kind,
       model: model || undefined,
+      // 少了这个 id，上下文回合会跑到智能体的「当前活跃会话」里，
+      // 回复既不在复刻会话中，也会以 session_id=NULL 落库后刷新即消失。
+      sessionId: remixSessionId,
       remixedFromAppId: sourceProject.appId,
       remixedFromName: sourceProject.name,
     }).catch((err) => logger.error(`handleProjectRemix dispatchContext failed: ${err}`));

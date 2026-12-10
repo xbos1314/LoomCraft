@@ -97,6 +97,7 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
   let promoRenderer: typeof import('../miniprogram/promo-renderer.js');
   let projectHandlers: typeof import('./project-handlers.js');
   let messageDB: typeof import('../db/message.js');
+  let sessionsDB: typeof import('../db/sessions.js');
   let initAgentConfigStore: typeof import('../agent/agent-config-store.js')['initAgentConfigStore'];
   let resetAgentConfigStoreForTests: typeof import('../agent/agent-config-store.js')['resetAgentConfigStoreForTests'];
 
@@ -116,6 +117,7 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
     promoRenderer = await import('../miniprogram/promo-renderer.js');
     projectHandlers = await import('./project-handlers.js');
     messageDB = await import('../db/message.js');
+    sessionsDB = await import('../db/sessions.js');
     ({ initAgentConfigStore, resetAgentConfigStoreForTests } = await import('../agent/agent-config-store.js'));
 
     platformDB.resetPlatformDbCacheForTests();
@@ -397,6 +399,9 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
     expect(data.dispatched_mode).toBe('edit');
     // 前端靠这个 session_id 精准跳转工坊，必须与真正写入的会话一致。
     expect(String(data.session_id || '')).toMatch(/^sess_/);
+    // 会话标题取新项目名，而不是留一条「未命名」。
+    const remixSession = await sessionsDB.getSessionById(String(data.session_id));
+    expect(remixSession?.title).toBe('我的定制投票小程序');
 
     // Verify DB record is owned by visitor, unpublished, private, with remix provenance
     const cloned = (await miniprogramDB.getMiniprogramByAppId(newAppId))!;
@@ -445,5 +450,45 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
     );
     await rPrivRemix.done;
     expect(rPrivRemix.getStatus()).toBe(403);
+  });
+
+  it('names the context-only remix conversation and keeps its handoff message in it', async () => {
+    // 用作者账号而不是 visitor：上一用例的 edit 派发仍在跑，同账号会被
+    // 「智能体忙碌」的 409 拦住，这里要的是 context 分支本身。
+    const rCtx = createMockRes();
+    await projectHandlers.handleProjectRemix(
+      rCtx.res,
+      createMockReq({ method: 'POST', body: {} }),
+      makeParsedUrl(`/api/projects/${publicVoteAppId}/remix`),
+      { accountId: 'acc_author', username: 'author1' },
+    );
+    await rCtx.done;
+    expect(rCtx.getStatus()).toBe(200);
+
+    const ctxData = rCtx.getJson().data;
+    expect(ctxData.dispatched_mode).toBe('context');
+    const ctxSessionId = String(ctxData.session_id);
+    expect(ctxSessionId).toMatch(/^sess_/);
+
+    // 没传 name 时项目名是「源项目名（同款）」，会话标题必须跟着项目名走，
+    // 否则会话列表里只会剩一条「未命名」。
+    const clonedCtx = (await miniprogramDB.getMiniprogramByAppId(String(ctxData.app_id)))!;
+    expect(clonedCtx.name).toContain('同款');
+    const record = await sessionsDB.getSessionById(ctxSessionId);
+    expect(record?.title).toBe(clonedCtx.name);
+    expect(record?.projectId).toBe(String(ctxData.app_id));
+
+    // 上下文消息必须落在同一条会话上；此前它被派发到智能体的「当前活跃会话」，
+    // 回复以 session_id=NULL 落库，刷新后就像被删掉一样。
+    const ctxMsgs = await messageDB.queryMessages({
+      accountId: 'acc_author',
+      agentId: ctxData.agent_id,
+      page: 1,
+      pageSize: 20,
+    });
+    const inbound = ctxMsgs.data.find(
+      (m) => m.contentType === 'miniprogram_context_request' && m.content.includes(String(ctxData.app_id)),
+    );
+    expect(inbound?.sessionId).toBe(ctxSessionId);
   });
 });
