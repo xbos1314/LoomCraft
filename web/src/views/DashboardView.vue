@@ -85,7 +85,7 @@
           <div class="icon-box green"><SvgIcon name="rocket" :size="18" /></div>
         </div>
         <div class="kpi-val" style="color: #34d399">{{ stats.publishedCount }} <span class="kpi-slash">/ {{ stats.pendingReviewCount }}</span></div>
-        <div class="kpi-sub">不可变快照与 RBAC 门禁保护</div>
+        <div class="kpi-sub">草稿 {{ stats.draftCount }} · 已驳回 {{ stats.rejectedCount }} · 不可变快照与 RBAC 门禁保护</div>
       </div>
       <div class="card kpi-card" @click="$emit('navigate', 'documents')">
         <div class="kpi-top">
@@ -220,6 +220,10 @@
               <SvgIcon name="clock" :size="16" />
               <h3>最近治理审计日志</h3>
             </div>
+            <button v-if="hasPerm('audit:view')" class="btn btn-sm" @click="$emit('navigate', 'audit')">
+              <span>查看全部</span>
+              <SvgIcon name="external" :size="13" />
+            </button>
           </div>
           <div v-if="!recentAuditLogs.length" class="empty-tip">暂无审计记录</div>
           <div v-else class="audit-list">
@@ -258,6 +262,8 @@ const stats = ref({
   promoCount: 0,
   publishedCount: 0,
   pendingReviewCount: 0,
+  draftCount: 0,
+  rejectedCount: 0,
   documentsTotal: 0,
   totalViews: 0,
   onlineClients: 0,

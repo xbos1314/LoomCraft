@@ -154,11 +154,21 @@
 
           <div class="bar-metric">
             <div class="bar-head">
-              <span>待审核 / 草稿</span>
-              <strong>{{ draftOrPendingCount }}</strong>
+              <span>待审核</span>
+              <strong>{{ pendingReviewCount }}</strong>
             </div>
             <div class="bar-track">
-              <div class="bar-fill amber" :style="{ width: `${pct(draftOrPendingCount, totalProjects)}%` }"></div>
+              <div class="bar-fill amber" :style="{ width: `${pct(pendingReviewCount, totalProjects)}%` }"></div>
+            </div>
+          </div>
+
+          <div class="bar-metric">
+            <div class="bar-head">
+              <span>草稿（未发布）</span>
+              <strong>{{ draftCount }}</strong>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill slate" :style="{ width: `${pct(draftCount, totalProjects)}%` }"></div>
             </div>
           </div>
 
@@ -273,7 +283,20 @@ const minigameCount = computed(() => Number(props.stats?.minigameCount ?? 0));
 const totalProjects = computed(() => Number(props.stats?.projectsTotal ?? miniappCount.value + minigameCount.value));
 const extendedCount = computed(() => Math.max(0, totalProjects.value - miniappCount.value - minigameCount.value));
 const publishedCount = computed(() => Number(props.stats?.publishedCount ?? 0));
-const draftOrPendingCount = computed(() => Math.max(0, totalProjects.value - publishedCount.value));
+const pendingReviewCount = computed(() => {
+  if (Number.isFinite(props.stats?.pendingReviewCount)) return Number(props.stats.pendingReviewCount);
+  if (Array.isArray(props.projects) && props.projects.length) {
+    return props.projects.filter((p) => p.publishStatus === 'pending_review').length;
+  }
+  return 0;
+});
+const draftCount = computed(() => {
+  if (Number.isFinite(props.stats?.draftCount)) return Number(props.stats.draftCount);
+  if (Array.isArray(props.projects) && props.projects.length) {
+    return props.projects.filter((p) => !p.publishStatus || p.publishStatus === 'unpublished').length;
+  }
+  return 0;
+});
 
 const publicCount = computed(() => {
   if (Array.isArray(props.projects) && props.projects.length) {
@@ -454,6 +477,9 @@ function pct(part: number, total: number): number {
 }
 .bar-fill.indigo {
   background: linear-gradient(90deg, #6366f1, #8b5cf6);
+}
+.bar-fill.slate {
+  background: linear-gradient(90deg, #64748b, #94a3b8);
 }
 @media (max-width: 1024px) {
   .telemetry-grid {
