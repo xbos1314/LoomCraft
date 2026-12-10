@@ -953,6 +953,8 @@ async function dispatchToAgent(
       onStreamDelta: (evt) => trace.onStreamDelta(evt),
       onTurnEvent: (evt) => trace.onTurnEvent(evt),
       onToolEvent: (evt) => trace.onToolEvent(evt),
+      onContextUsage: (evt) => trace.onContextUsage(evt),
+      onSessionCompacted: (evt) => trace.onSessionCompacted(evt),
       onActivity: (act) =>
         publishAgentActivity(accountId, resolvedAgentId, act.status, {
           toolName: act.toolName,

@@ -494,3 +494,117 @@ describe('GET /api/sessions/:id/live-trace', () => {
     }
   });
 });
+
+/**
+ * `GET /api/sessions/:id/context` — the read-only budget badge.
+ *
+ * Same isolation model as `live-trace`: RBAC on the agent + ownership of the
+ * conversation + the `(accountId, agentId, sessionId)` store key.
+ */
+describe('GET /api/sessions/:id/context', () => {
+  const contextPath = (sessionId: string) => `/api/sessions/${sessionId}/context`;
+
+  async function getContext(
+    sessionId: string,
+    agentId: string,
+    ctx: ServerModule.RequestContext | null,
+    pathname = contextPath(sessionId),
+    query: Record<string, string> = {},
+  ) {
+    const mock = createMockRes();
+    await handlers.handleSessionContext(
+      mock.res,
+      createMockReq(),
+      parsed(pathname, { agent_id: agentId, ...query }),
+      ctx,
+    );
+    return mock;
+  }
+
+  it('returns the estimated usage, window, threshold and checkpoint state', async () => {
+    const id = await createViaApi('有上下文的会话');
+    const store = storeMod.getSessionStore();
+    await store.appendEvent(ACCOUNT, AGENT, {
+      type: 'user_message',
+      turnId: 'turn_ctx_1',
+      content: [{ type: 'text', text: '帮我做一个打卡日历，app_id=app_demo_1' }],
+      ts: Date.now(),
+    }, id);
+    await store.appendEvent(ACCOUNT, AGENT, {
+      type: 'compaction_checkpoint',
+      summary: '前几轮已完成首页',
+      coveredUntilLine: 3,
+      estimatedTokens: 120,
+      ts: 1700000000000,
+    }, id);
+
+    const mock = await getContext(id, AGENT, asOwner());
+    expect(mock.getStatus()).toBe(200);
+    const data = mock.getJson().data;
+    expect(data).toMatchObject({
+      session_id: id,
+      agent_id: AGENT,
+      threshold_ratio: 0.75,
+      checkpoint_count: 1,
+      last_compacted_at: 1700000000000,
+    });
+    expect(data.estimated_tokens).toBeGreaterThan(0);
+    expect(data.context_window).toBeGreaterThan(0);
+    expect(data.usage_ratio).toBeCloseTo(data.estimated_tokens / data.context_window, 2);
+
+    // The `/sessions/...` (no `/api`) prefix is served identically.
+    const legacy = await getContext(id, AGENT, asOwner(), `/sessions/${id}/context`);
+    expect(legacy.getStatus()).toBe(200);
+    expect(legacy.getJson().data.checkpoint_count).toBe(1);
+
+    // A model in the query previews that model's window without switching.
+    const previewed = await getContext(id, AGENT, asOwner(), contextPath(id), { model: 'test/unknown' });
+    expect(previewed.getStatus()).toBe(200);
+    expect(previewed.getJson().data.context_window).toBeGreaterThan(0);
+  });
+
+  it('rejects anonymous callers, foreign agents and unknown sessions', async () => {
+    const id = await createViaApi();
+
+    const anonymous = await getContext(id, AGENT, null);
+    expect(anonymous.getStatus()).toBe(401);
+
+    const missingAgent = await getContext(id, '', asOwner());
+    expect(missingAgent.getStatus()).toBe(400);
+    expect(missingAgent.getJson().code).toBe('AGENT_REQUIRED');
+
+    const outsider = await getContext(id, AGENT, { accountId: 'acc_outsider', username: 'other' });
+    expect(outsider.getStatus()).toBe(403);
+    expect(outsider.getJson().code).toBe('AGENT_FORBIDDEN');
+
+    const unknown = await getContext('sess_does_not_exist', AGENT, asOwner());
+    expect(unknown.getStatus()).toBe(404);
+    expect(unknown.getJson().code).toBe('SESSION_NOT_FOUND');
+  });
+
+  it('never leaks another account’s conversation through an agent it owns', async () => {
+    const foreignSession = await createViaApi('账号 A 的会话');
+    await platformDB.upsertManagedAgent({
+      id: 'milo_outsider_ctx',
+      name: '外账号智能体',
+      workspaceDir: path.join(dataDir, 'workspaces', 'milo_outsider_ctx'),
+      modelRef: 'deepseek/deepseek-v4-flash',
+    });
+    await platformDB.upsertAgentMetadata({ agentId: 'milo_outsider_ctx', ownerAccountId: 'acc_outsider' });
+    const store = storeMod.getSessionStore();
+    await store.appendEvent(ACCOUNT, AGENT, {
+      type: 'user_message',
+      turnId: 'turn_private_ctx',
+      content: [{ type: 'text', text: '机密内容' }],
+      ts: Date.now(),
+    }, foreignSession);
+
+    const probe = await getContext(foreignSession, 'milo_outsider_ctx', {
+      accountId: 'acc_outsider',
+      username: 'other',
+    });
+    expect(probe.getStatus()).toBe(404);
+    expect(probe.getJson().code).toBe('SESSION_NOT_FOUND');
+    expect(JSON.stringify(probe.getJson())).not.toContain('机密内容');
+  });
+});

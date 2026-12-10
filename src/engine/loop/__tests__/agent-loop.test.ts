@@ -6,6 +6,7 @@ import * as platformDB from '../../../db/platform.js';
 import { resetSecretBoxForTests } from '../../crypto/secret-box.js';
 import { SessionStore } from '../../session/session-store.js';
 import { AgentLoop, type ToolCatalog, type ToolExecutor } from '../agent-loop.js';
+import { ShadowCompactor } from '../../session/compactor.js';
 import { InboxManager, AgentBusyError } from '../inbox-manager.js';
 import type { LlmMessage, LlmToolDefinition } from '../../llm/types.js';
 import type { RoutedStreamEvent, RoutedStreamer } from '../agent-loop.js';
@@ -824,5 +825,254 @@ describe('LoomAgentEngine turn delegation', () => {
     expect(engine.abortTurn('acc_abort', 'agent_abort')).toBe(true);
     const result = await promise;
     expect(result.status).toBe('aborted');
+  });
+});
+
+/**
+ * Auto context compaction through the real loop (doc 03 §2.3).
+ *
+ * These tests pin the three behaviours that used to be broken: the trigger uses
+ * the *real* window of the effective model, a real summarizer produces the
+ * checkpoint preview pushed to the UI, and a summarizer failure degrades to the
+ * local digest instead of breaking the turn.
+ */
+describe('AgentLoop auto context compaction', () => {
+  let tmpDir = '';
+  let store: SessionStore;
+  const envKeys = ['LOOMCRAFT_DATA_DIR', 'LOOMCRAFT_MASTER_KEY'] as const;
+  const prevEnv: Record<string, string | undefined> = {};
+  const accountId = 'acc_ctx';
+  const agentId = 'agent-ctx';
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-ctx-'));
+    for (const key of envKeys) prevEnv[key] = process.env[key];
+    process.env.LOOMCRAFT_DATA_DIR = tmpDir;
+    process.env.LOOMCRAFT_MASTER_KEY = 'ctx-test-master';
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+    store = new SessionStore(tmpDir);
+
+    // A real 32K model as the platform default: any hardcoded 128000 would let
+    // this history through without compaction.
+    await platformDB.upsertUserProfile({ accountId, username: 'ctx', nickname: '上下文' });
+    await platformDB.upsertModelProvider({
+      id: 'test',
+      label: 'Test',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:1',
+      enabled: true,
+    });
+    await platformDB.upsertModelEntry({
+      providerId: 'test',
+      modelId: 'small',
+      name: 'Small 32K',
+      contextWindow: 32000,
+      maxTokens: 4096,
+      enabled: true,
+    });
+    const { setModelDefaults } = await import('../../llm/model-registry.js');
+    await setModelDefaults({ primary: 'test/small', fallbacks: [] });
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key]!;
+    }
+    platformDB.resetPlatformDbCacheForTests();
+    resetSecretBoxForTests();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Seed a journal that is over 75% of a 32K window (≈ 55K tokens). */
+  async function seedHistory(turns = 6, chars = 20000): Promise<string> {
+    const { sessionId } = await store.ensureSession(accountId, agentId);
+    for (let turn = 1; turn <= turns; turn += 1) {
+      const turnId = `seed_${turn}`;
+      const append = (event: Parameters<SessionStore['appendEvent']>[2]) =>
+        store.appendEvent(accountId, agentId, event, sessionId);
+      await append({ type: 'turn_start', turnId, source: 'chat', model: 'test/small', thinkingLevel: 'medium', ts: turn });
+      await append({
+        type: 'user_message',
+        turnId,
+        content: [{ type: 'text', text: `第 ${turn} 轮：请修改 app_id=app_seed_${turn} 的首页` }],
+        ts: turn,
+      });
+      await append({
+        type: 'assistant_step',
+        turnId,
+        step: 1,
+        content: [
+          { type: 'thinking', thinking: `思考第 ${turn} 轮` },
+          { type: 'tool_call', id: `seed_call_${turn}`, name: 'read_file', argumentsJson: '{"path":"app/src/App.vue"}' },
+        ],
+        stopReason: 'tool_use',
+        ts: turn,
+      });
+      await append({
+        type: 'tool_result',
+        turnId,
+        step: 1,
+        toolCallId: `seed_call_${turn}`,
+        toolName: 'read_file',
+        content: 'x'.repeat(chars),
+        isError: false,
+        durationMs: 2,
+        ts: turn,
+      });
+      await append({
+        type: 'assistant_step',
+        turnId,
+        step: 2,
+        content: [{ type: 'text', text: `第 ${turn} 轮完成` }],
+        stopReason: 'end_turn',
+        ts: turn,
+      });
+      await append({ type: 'turn_end', turnId, status: 'completed', ts: turn });
+    }
+    return sessionId;
+  }
+
+  function makeCtxLoop(
+    router: RoutedStreamer,
+    summarize?: (params: {
+      accountId: string;
+      agentId: string;
+      modelOverride?: string;
+      sessionId?: string;
+      messages: LlmMessage[];
+      instructions?: string;
+      signal?: AbortSignal;
+    }) => Promise<string>,
+  ) {
+    return new AgentLoop({
+      router,
+      tools: catalog,
+      toolExecutor: makeExecutor(async () => ({ ok: true, content: 'ok' })),
+      sessionStore: store,
+      compactor: new ShadowCompactor(),
+      maxSteps: 4,
+      turnTimeoutMs: 8000,
+      summarize,
+      createToolContext: (params) => ({
+        turnId: params.turnId,
+        step: params.step,
+        accountId: params.input.accountId,
+        username: params.input.accountId,
+        agentId: params.input.agentId,
+        isSuperAdmin: false,
+        permissions: new Set<string>(['agent:chat']),
+        workspaceDir: path.join(tmpDir, 'workspaces', params.input.agentId),
+        signal: new AbortController().signal,
+      }),
+      buildSystemPrompt: () => 'SYSTEM',
+    });
+  }
+
+  it('summarizes with the real model window, writes a checkpoint and pushes both frames', async () => {
+    await seedHistory();
+    const router = scriptedRouter(async function* () {
+      for (const event of textReply('长会话继续完成')) yield event;
+    });
+
+    const summarizeCalls: Array<{ sessionId?: string; accountId: string; messages: LlmMessage[] }> = [];
+    const usageEvents: Array<{ estimatedTokens: number; contextWindow: number; usageRatio: number }> = [];
+    const compactedEvents: Array<{ beforeTokens: number; afterTokens: number; summaryPreview: string }> = [];
+
+    const loop = makeCtxLoop(router, async (params) => {
+      summarizeCalls.push({ sessionId: params.sessionId, accountId: params.accountId, messages: params.messages });
+      return '已完成前 4 轮：修改了 app_seed_1..4 的首页，未完成轮播样式。';
+    });
+
+    const result = await loop.runTurn({
+      accountId,
+      agentId,
+      text: '继续改轮播',
+      source: 'chat',
+      onContextUsage: (evt) => usageEvents.push(evt),
+      onSessionCompacted: (evt) => compactedEvents.push(evt),
+    });
+
+    expect(result.status).toBe('completed');
+    // The summarizer really ran and received the turn identity, not just messages.
+    expect(summarizeCalls).toHaveLength(1);
+    expect(summarizeCalls[0].accountId).toBe(accountId);
+    expect(summarizeCalls[0].sessionId).toBe(result.sessionId);
+    expect(summarizeCalls[0].messages.length).toBeGreaterThan(0);
+
+    // A checkpoint is appended to the append-only journal.
+    const events = await store.readSessionEvents(accountId, agentId, result.sessionId!);
+    const checkpoints = events.filter((event) => event.type === 'compaction_checkpoint');
+    expect(checkpoints).toHaveLength(1);
+    expect((checkpoints[0] as any).summary).toContain('已完成前 4 轮');
+
+    // The badge frame carries the REAL window (32K), never 128K.
+    expect(usageEvents.length).toBeGreaterThan(0);
+    expect(usageEvents[0].contextWindow).toBe(32000);
+    expect(usageEvents[0].estimatedTokens).toBeGreaterThan(0);
+    expect(usageEvents[0].usageRatio).toBeCloseTo(usageEvents[0].estimatedTokens / 32000, 2);
+
+    // Compaction notice: smaller afterwards, preview carries the summary head.
+    expect(compactedEvents).toHaveLength(1);
+    expect(compactedEvents[0].beforeTokens).toBeGreaterThan(compactedEvents[0].afterTokens);
+    expect(compactedEvents[0].summaryPreview).toContain('已完成前 4 轮');
+    expect(compactedEvents[0].afterTokens).toBeLessThan(32000 * 0.75);
+  });
+
+  it('falls back to the local deterministic digest when summarizing fails and keeps the turn alive', async () => {
+    await seedHistory();
+    const router = scriptedRouter(async function* () {
+      for (const event of textReply('摘要失败但回合正常')) yield event;
+    });
+
+    const compactedEvents: Array<{ summaryPreview: string }> = [];
+    const loop = makeCtxLoop(router, async () => {
+      throw new Error('summarizer offline');
+    });
+
+    const result = await loop.runTurn({
+      accountId,
+      agentId,
+      text: '继续',
+      source: 'chat',
+      onSessionCompacted: (evt) => compactedEvents.push(evt),
+    });
+
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('摘要失败但回合正常');
+
+    const events = await store.readSessionEvents(accountId, agentId, result.sessionId!);
+    const checkpoint = events.find((event) => event.type === 'compaction_checkpoint') as any;
+    expect(checkpoint).toBeTruthy();
+    // Local digest keeps the identifiers/paths instead of a 4000-char head cut.
+    expect(checkpoint.summary).toContain('app_seed_1');
+    expect(checkpoint.summary).toContain('app/src/App.vue');
+    expect(compactedEvents[0].summaryPreview.length).toBeGreaterThan(0);
+  });
+
+  it('never compacts a short conversation and still reports context usage', async () => {
+    const router = scriptedRouter(async function* () {
+      for (const event of textReply('短对话')) yield event;
+    });
+    const usageEvents: Array<{ contextWindow: number; estimatedTokens: number }> = [];
+    const compactedEvents: unknown[] = [];
+
+    const loop = makeCtxLoop(router, async () => '不应被调用');
+    const result = await loop.runTurn({
+      accountId,
+      agentId,
+      text: '你好',
+      source: 'chat',
+      onContextUsage: (evt) => usageEvents.push(evt),
+      onSessionCompacted: (evt) => compactedEvents.push(evt),
+    });
+
+    expect(result.status).toBe('completed');
+    expect(compactedEvents).toHaveLength(0);
+    expect(usageEvents).toHaveLength(1);
+    expect(usageEvents[0].contextWindow).toBe(32000);
+    const events = await store.readSessionEvents(accountId, agentId, result.sessionId!);
+    expect(events.some((event) => event.type === 'compaction_checkpoint')).toBe(false);
   });
 });

@@ -159,6 +159,25 @@ export interface TurnLifecycleEvent {
   ts: number;
 }
 
+/** 上下文窗口占用（只读，纯增量帧）。 */
+export interface ContextUsageEvent {
+  agentId: string;
+  sessionId: string;
+  estimatedTokens: number;
+  contextWindow: number;
+  /** estimatedTokens / contextWindow，保留两位小数。 */
+  usageRatio: number;
+}
+
+/** 自动压缩完成（纯增量帧；summary 已脱敏、已截断）。 */
+export interface SessionCompactedEvent {
+  agentId: string;
+  sessionId: string;
+  beforeTokens: number;
+  afterTokens: number;
+  summaryPreview: string;
+}
+
 export interface DeliveredAttachment {
   type: string;
   fileName: string;
@@ -252,6 +271,13 @@ export interface TurnInput {
   onTurnEvent?: (evt: TurnLifecycleEvent) => void;
   /** 单工具粒度的开始/结束事件。 */
   onToolEvent?: (evt: TurnToolEvent) => void;
+  /**
+   * 上下文窗口占用变化（每步组装上下文后触发）。纯增量回调：旧的调用方不实现即可，
+   * 不影响任何既有语义。
+   */
+  onContextUsage?: (evt: ContextUsageEvent) => void;
+  /** 自动压缩完成（摘要已脱敏）。纯增量回调。 */
+  onSessionCompacted?: (evt: SessionCompactedEvent) => void;
   onDeliverMessage?: (msg: DeliveredMessage) => Promise<void>;
   /** Pulls any mid-turn user steering messages queued for this session. */
   drainSteerMessages?: () => SteerMessage[];

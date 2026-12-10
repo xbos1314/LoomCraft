@@ -1,5 +1,11 @@
 import { getLiveTraceStore } from '../engine/loop/live-trace-store.js';
-import type { TurnLifecycleEvent, TurnStreamDelta, TurnToolEvent } from '../engine/types.js';
+import type {
+  ContextUsageEvent,
+  SessionCompactedEvent,
+  TurnLifecycleEvent,
+  TurnStreamDelta,
+  TurnToolEvent,
+} from '../engine/types.js';
 
 /**
  * Single forwarding path for execution-trace frames (spec §5.4).
@@ -27,6 +33,10 @@ export interface TraceBroadcaster {
   onTurnEvent(evt: TurnLifecycleEvent): void;
   onToolEvent(evt: TurnToolEvent): void;
   onStreamDelta(evt: TurnStreamDelta): void;
+  /** Read-only context budget frame (`context_usage`). */
+  onContextUsage(evt: ContextUsageEvent): void;
+  /** Automatic compaction notice (`session_compacted`). */
+  onSessionCompacted(evt: SessionCompactedEvent): void;
 }
 
 export function createTraceBroadcaster(deps: TraceBroadcasterDeps): TraceBroadcaster {
@@ -143,6 +153,28 @@ export function createTraceBroadcaster(deps: TraceBroadcasterDeps): TraceBroadca
         channel: evt.channel,
         delta: evt.delta,
         timestamp: Date.now(),
+      });
+    },
+
+    onContextUsage(evt: ContextUsageEvent) {
+      deps.send({
+        type: 'context_usage',
+        agent_id: evt.agentId,
+        session_id: evt.sessionId,
+        estimated_tokens: evt.estimatedTokens,
+        context_window: evt.contextWindow,
+        usage_ratio: evt.usageRatio,
+      });
+    },
+
+    onSessionCompacted(evt: SessionCompactedEvent) {
+      deps.send({
+        type: 'session_compacted',
+        agent_id: evt.agentId,
+        session_id: evt.sessionId,
+        before_tokens: evt.beforeTokens,
+        after_tokens: evt.afterTokens,
+        summary_preview: evt.summaryPreview,
       });
     },
   };

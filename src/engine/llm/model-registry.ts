@@ -190,6 +190,9 @@ export async function resolvePrimaryModelId(params: {
   throw new Error('尚未配置任何可用模型，请先在「模型管理」中添加服务商与模型');
 }
 
+/** Used only when the effective model cannot be resolved (unknown provider, empty registry). */
+export const FALLBACK_CONTEXT_WINDOW = 128000;
+
 /** Primary + ordered fallback chain, already filtered by enabled flag and RBAC. */
 export async function resolveModelChain(params: {
   accountId?: string;
@@ -206,6 +209,28 @@ export async function resolveModelChain(params: {
     chain.push(fallback);
   }
   return chain;
+}
+
+/**
+ * Context window of the model a turn would actually use.
+ *
+ * This is the single source of truth for both the compaction trigger and the
+ * compaction cut: hardcoding a window makes 32K models blow their limit before
+ * compaction ever runs, and wastes 75% of a 200K model's budget.
+ */
+export async function resolveContextWindow(params: {
+  accountId?: string;
+  agentId?: string;
+  override?: string;
+}): Promise<number> {
+  try {
+    const primary = await resolvePrimaryModelId(params);
+    const target = await resolveModelTarget(primary);
+    const window = target?.model.contextWindow;
+    return typeof window === 'number' && window > 0 ? window : FALLBACK_CONTEXT_WINDOW;
+  } catch {
+    return FALLBACK_CONTEXT_WINDOW;
+  }
 }
 
 export async function listAgentModelOptions(agentId?: string): Promise<AgentModelOption[]> {

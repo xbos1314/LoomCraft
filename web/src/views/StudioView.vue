@@ -653,16 +653,28 @@
           </div>
 
           <div class="composer-input-row">
-            <textarea
-              ref="composerTextareaRef"
-              v-model="draft"
-              class="textarea composer-textarea"
-              rows="3"
-              :disabled="composerDisabled"
-              :placeholder="composerPlaceholder"
-              @paste="onComposerPaste"
-              @keydown="onComposerKeydown"
-            ></textarea>
+            <div class="composer-input-main">
+              <textarea
+                ref="composerTextareaRef"
+                v-model="draft"
+                class="textarea composer-textarea"
+                rows="3"
+                :disabled="composerDisabled"
+                :placeholder="composerPlaceholder"
+                @paste="onComposerPaste"
+                @keydown="onComposerKeydown"
+              ></textarea>
+              <!-- Read-only context-window indicator, pinned to the input's
+                   bottom-right corner. Never a control: no click handler. -->
+              <span
+                v-if="contextBadgeText"
+                class="context-badge context-badge--corner"
+                :class="`context-badge--${contextBadgeTone}`"
+                :title="contextBadgeTitle"
+              >
+                <span class="context-badge__text">{{ contextBadgeText }}</span>
+              </span>
+            </div>
             <input
               ref="attachInputRef"
               type="file"
@@ -1341,6 +1353,90 @@ const msgBox = ref<HTMLElement | null>(null);
 const quickStripRef = ref<HTMLElement | null>(null);
 const attachInputRef = ref<HTMLInputElement | null>(null);
 const sendingMessage = ref(false);
+
+/**
+ * Read-only context-window badge.
+ *
+ * Auto-compaction is entirely server-side: this value is *display only* and the
+ * console deliberately exposes no manual "compact" action.
+ */
+interface ContextUsageView {
+  estimatedTokens: number;
+  contextWindow: number;
+  usageRatio: number;
+  checkpointCount: number;
+  lastCompactedAt: number | null;
+}
+
+const contextUsage = ref<ContextUsageView | null>(null);
+let contextUsageSeq = 0;
+
+function formatTokenCount(value: number): string {
+  const count = Math.max(0, Number(value) || 0);
+  if (count >= 1_000_000) {
+    const value = count / 1_000_000;
+    return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10}M`;
+  }
+  if (count >= 1000) {
+    const value = count / 1000;
+    return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10}K`;
+  }
+  return String(Math.round(count));
+}
+
+const contextBadgeText = computed(() => {
+  const usage = contextUsage.value;
+  if (!usage || usage.contextWindow <= 0) return '';
+  const percent = Math.round((usage.estimatedTokens / usage.contextWindow) * 100);
+  return `${formatTokenCount(usage.estimatedTokens)} / ${formatTokenCount(usage.contextWindow)} · ${percent}%`;
+});
+
+/** < 70% neutral, 70–85% amber, ≥ 85% red (mirrors the 75% auto-compaction trigger). */
+const contextBadgeTone = computed(() => {
+  const usage = contextUsage.value;
+  if (!usage || usage.contextWindow <= 0) return 'neutral';
+  const ratio = usage.estimatedTokens / usage.contextWindow;
+  if (ratio >= 0.85) return 'danger';
+  if (ratio >= 0.7) return 'warn';
+  return 'neutral';
+});
+
+const contextBadgeTitle = computed(() => {
+  const usage = contextUsage.value;
+  if (!usage) return '';
+  const parts = [
+    `上下文估算 ${formatTokenCount(usage.estimatedTokens)} / 窗口 ${formatTokenCount(usage.contextWindow)}`,
+    '达到窗口 75% 时由服务端自动压缩（无需手动操作）',
+  ];
+  if (usage.checkpointCount > 0) parts.push(`已生成 ${usage.checkpointCount} 个压缩检查点`);
+  if (usage.lastCompactedAt) parts.push(`最近压缩：${new Date(usage.lastCompactedAt).toLocaleString()}`);
+  return parts.join('\n');
+});
+
+async function loadContextUsage(sessionId: string = currentSessionId.value): Promise<void> {
+  const target = String(sessionId || '').trim();
+  const agentId = String(selectedAgentId.value || '').trim();
+  const seq = ++contextUsageSeq;
+  if (!target || !agentId) {
+    contextUsage.value = null;
+    return;
+  }
+  try {
+    const data = await api.sessionContext(target, agentId, selectedModel.value || undefined);
+    // A slow response for a conversation the user already left must not paint
+    // its badge over the new one.
+    if (seq !== contextUsageSeq || target !== currentSessionId.value) return;
+    contextUsage.value = {
+      estimatedTokens: Number(data?.estimated_tokens || 0),
+      contextWindow: Number(data?.context_window || 0),
+      usageRatio: Number(data?.usage_ratio || 0),
+      checkpointCount: Number(data?.checkpoint_count || 0),
+      lastCompactedAt: data?.last_compacted_at ?? null,
+    };
+  } catch {
+    if (seq === contextUsageSeq) contextUsage.value = null;
+  }
+}
 
 interface QueuedTurnView {
   id: string;
@@ -3173,6 +3269,7 @@ async function enterSession(sessionId: string): Promise<void> {
   studioFileContent.value = '';
   docContent.value = '';
   await loadMessages();
+  void loadContextUsage(sessionId);
   if (seq !== sessionSwitchSeq) return;
   await syncSelectedTargetFromMessages(seq);
 }
@@ -3216,6 +3313,7 @@ function startNewSession() {
   ++sessionSwitchSeq;
   currentSessionId.value = '';
   messages.value = [];
+  contextUsage.value = null;
   referencedDoc.value = null;
   pendingAttachments.value = [];
   selectedTarget.value = '';
@@ -3313,6 +3411,7 @@ async function switchAgentSession(preferredModel?: string) {
   const seq = ++sessionSwitchSeq;
   currentSessionId.value = '';
   messages.value = [];
+  contextUsage.value = null;
   selectedTarget.value = '';
   selectedValidation.value = null;
   studioFiles.value = [];
@@ -3351,6 +3450,8 @@ async function onAgentChange() {
 watch(selectedModel, (val) => {
   if (selectedAgentId.value) {
     emit('session-change', { agentId: selectedAgentId.value, model: val, sessionId: currentSessionId.value });
+    // The window depends on the model: refresh the badge for the new one.
+    if (currentSessionId.value) void loadContextUsage();
   }
 });
 
@@ -4145,6 +4246,42 @@ onMounted(async () => {
       state.trace.finishedAt = Number(msg.timestamp || Date.now());
       if (typeof msg.duration_ms === 'number') state.trace.durationMs = msg.duration_ms;
       scheduleLiveTurnCleanup(sid, state.turnId);
+      // Authoritative refresh: compaction checkpoints may have been appended.
+      if (!sid || sid === currentSessionId.value) void loadContextUsage(sid || currentSessionId.value);
+      return;
+    }
+
+    // ── 上下文占用（只读，自动压缩由服务端完成）─────────────────────────
+    if (msg.type === 'context_usage') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      if (sid && sid !== currentSessionId.value) return;
+      const contextWindow = Number(msg.context_window || 0);
+      if (contextWindow <= 0) return;
+      contextUsage.value = {
+        estimatedTokens: Number(msg.estimated_tokens || 0),
+        contextWindow,
+        usageRatio: Number(msg.usage_ratio || 0),
+        checkpointCount: contextUsage.value?.checkpointCount || 0,
+        lastCompactedAt: contextUsage.value?.lastCompactedAt ?? null,
+      };
+      return;
+    }
+    if (msg.type === 'session_compacted') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      if (sid && sid !== currentSessionId.value) return;
+      const beforeTokens = Number(msg.before_tokens || 0);
+      const afterTokens = Number(msg.after_tokens || 0);
+      if (contextUsage.value) {
+        contextUsage.value = {
+          ...contextUsage.value,
+          estimatedTokens: afterTokens,
+          checkpointCount: contextUsage.value.checkpointCount + 1,
+          lastCompactedAt: Date.now(),
+        };
+      }
+      showToast(`上下文已自动压缩：${formatTokenCount(beforeTokens)} → ${formatTokenCount(afterTokens)}`, 'info');
       return;
     }
 
@@ -4763,13 +4900,68 @@ onUnmounted(() => {
   align-items: stretch;
   gap: 8px;
 }
+/* Anchors the read-only context badge to the input's bottom-right corner. */
+.composer-input-main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.context-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.context-badge__text {
+  font-variant-numeric: tabular-nums;
+}
+/* Corner variant: sits inside the textarea's reserved bottom-right gutter. */
+.context-badge--corner {
+  position: absolute;
+  right: 9px;
+  bottom: 5px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  backdrop-filter: blur(2px);
+  z-index: 1;
+}
+.context-badge--corner.context-badge--warn {
+  background: rgba(245, 158, 11, 0.14);
+}
+.context-badge--corner.context-badge--danger {
+  background: rgba(244, 63, 94, 0.14);
+}
+.context-badge--warn {
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.1);
+}
+.context-badge--danger {
+  color: var(--danger);
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(244, 63, 94, 0.1);
+}
 .composer-textarea {
   flex: 1;
   min-width: 0;
   height: 74px;
   min-height: 74px;
   max-height: 74px;
-  padding: 9px 12px;
+  padding: 9px 12px 22px;
   line-height: 1.5;
   box-sizing: border-box;
   resize: none;
@@ -5708,9 +5900,10 @@ onUnmounted(() => {
     gap: 6px;
   }
   .composer-textarea {
-    height: 64px;
-    min-height: 64px;
-    max-height: 64px;
+    height: 72px;
+    min-height: 72px;
+    max-height: 72px;
+    padding-bottom: 20px;
   }
   .composer-actions {
     flex-direction: row;

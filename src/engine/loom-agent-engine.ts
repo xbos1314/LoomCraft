@@ -6,10 +6,11 @@ import { logger } from '../util/logger.js';
 import { getLlmRouter, type LlmRouter } from './llm/router.js';
 import { getSessionStore, type SessionStore } from './session/session-store.js';
 import { getShadowCompactor, type ShadowCompactor } from './session/compactor.js';
+import { createLlmSummarizer } from './session/summarizer.js';
 import { buildSystemPrompt } from './context/prompt-builder.js';
 import { getToolRegistry, type ToolRegistry } from './tools/registry.js';
 import { type ToolExecutionContext } from './tools/types.js';
-import { AgentLoop, type ToolExecutor } from './loop/agent-loop.js';
+import { AgentLoop, type AgentLoopDeps, type ToolExecutor } from './loop/agent-loop.js';
 import { AgentBusyError, getInboxManager, type InboxManager } from './loop/inbox-manager.js';
 import type { AgentEngine, AgentSessionPreference, TurnInput, TurnResult } from './types.js';
 import { getToolPipeline } from './tools/pipeline.js';
@@ -26,6 +27,8 @@ export interface LoomAgentEngineOptions {
   maxSteps?: number;
   turnTimeoutMs?: number;
   concurrency?: number;
+  /** Override the compaction summarizer (tests / advanced hosts). */
+  summarize?: AgentLoopDeps['summarize'];
 }
 
 const DEFAULT_WORKSPACE_SEED: Array<{ file: string; content: string }> = [
@@ -87,6 +90,10 @@ export class LoomAgentEngine implements AgentEngine {
       maxSteps: this.maxSteps,
       turnTimeoutMs: this.turnTimeoutMs,
       concurrency: options.concurrency,
+      // Real LLM summarizer: same router (RBAC, retry, failover) as the turn,
+      // no tools, no thinking, 30s budget. A failure degrades to the local
+      // deterministic digest inside the compactor — never to a broken turn.
+      summarize: options.summarize || createLlmSummarizer({ router: this.router }),
       createToolContext: (params) => this.readonlyToolContext(params),
       buildSystemPrompt: async ({ input }) => {
         const workspaceDir = this.workspaceDir(input.agentId);

@@ -13,7 +13,13 @@ const mocks = vi.hoisted(() => ({
   deliverOutboundMessage: vi.fn(),
   sendToClientByAccountId: vi.fn(),
   publishAgentActivity: vi.fn(),
-  trace: { onStreamDelta: vi.fn(), onTurnEvent: vi.fn(), onToolEvent: vi.fn() },
+  trace: {
+    onStreamDelta: vi.fn(),
+    onTurnEvent: vi.fn(),
+    onToolEvent: vi.fn(),
+    onContextUsage: vi.fn(),
+    onSessionCompacted: vi.fn(),
+  },
 }));
 
 vi.mock('../engine/runtime-registry.js', () => ({ getAgentEngine: () => ({ runTurn: mocks.runTurn }) }));

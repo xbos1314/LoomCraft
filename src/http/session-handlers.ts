@@ -13,6 +13,8 @@ import {
   setSessionPinned,
 } from '../session/session-service.js';
 import { getSessionStore } from '../engine/session/session-store.js';
+import { describeContextStatus } from '../engine/session/compactor.js';
+import { resolveContextWindow } from '../engine/llm/model-registry.js';
 import { getInboxManager } from '../engine/loop/inbox-manager.js';
 import { getLiveTraceStore } from '../engine/loop/live-trace-store.js';
 import { getAgentEngine } from '../engine/runtime-registry.js';
@@ -270,6 +272,60 @@ export async function handleSessionLiveTrace(
               trace: snapshot.trace,
             }
           : null,
+      },
+    });
+  } catch (err) {
+    handleSessionError(res, err);
+  }
+}
+
+/**
+ * `GET /api/sessions/:id/context?agent_id=…&model=…` (doc 03 §2.3).
+ *
+ * Read-only view of the compaction state of one conversation: how full the
+ * context window is right now, at what ratio auto-compaction fires, and how many
+ * checkpoints the journal holds. Isolation mirrors `live-trace`: RBAC on the
+ * agent + ownership of the conversation + the store key itself being
+ * `(accountId, agentId, sessionId)`. A wrong agent id can never read a snapshot
+ * even by guessing a session id, and a miss reports 404.
+ */
+export async function handleSessionContext(
+  res: http.ServerResponse,
+  _req: http.IncomingMessage,
+  parsedUrl: ParsedUrl,
+  ctx: RequestContext | null,
+): Promise<void> {
+  try {
+    const { accountId } = requireAuth(ctx);
+    // Accepts both `/sessions/:id/context` and `/api/sessions/:id/context`.
+    const match = /^\/(?:api\/)?sessions\/([^/]+)\/context$/.exec(parsedUrl.pathname);
+    const sessionId = decodeURIComponent(match?.[1] || '');
+    if (!sessionId) throw new SessionError('缺少会话 id', 400, 'SESSION_REQUIRED');
+    const agentId = String(parsedUrl.searchParams.get('agent_id') || '').trim();
+    await assertAgentAccess(accountId, agentId);
+
+    const session = await getSessionForOwner(sessionId, accountId, agentId);
+    if (!session) throw new SessionError('会话不存在', 404, 'SESSION_NOT_FOUND');
+
+    const store = getSessionStore();
+    const events = await store.readSessionEvents(accountId, agentId, sessionId);
+    // The caller may preview a model it has not switched to yet, so an explicit
+    // `model` wins over the persisted session preference.
+    const requestedModel = String(parsedUrl.searchParams.get('model') || '').trim();
+    const preference = await store.getPreference(accountId, agentId);
+    const contextWindow = await resolveContextWindow({
+      accountId,
+      agentId,
+      override: requestedModel || preference.model || undefined,
+    });
+    const status = describeContextStatus({ events, contextWindow });
+
+    sendJson(res, 200, {
+      code: 0,
+      data: {
+        session_id: sessionId,
+        agent_id: agentId,
+        ...status,
       },
     });
   } catch (err) {

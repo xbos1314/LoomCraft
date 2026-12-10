@@ -92,6 +92,8 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
       onStreamDelta: (evt) => trace.onStreamDelta(evt),
       onTurnEvent: (evt) => trace.onTurnEvent(evt),
       onToolEvent: (evt) => trace.onToolEvent(evt),
+      onContextUsage: (evt) => trace.onContextUsage(evt),
+      onSessionCompacted: (evt) => trace.onSessionCompacted(evt),
       onDeliverMessage: options.deliver
         ? async (msg) => {
             await options.deliver!(msg);

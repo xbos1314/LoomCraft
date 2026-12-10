@@ -256,6 +256,24 @@ export const api = {
       `/sessions/${encodeURIComponent(sessionId)}/queue?agent_id=${encodeURIComponent(agentId)}`,
     ),
   /**
+   * Read-only context budget of a conversation (auto-compaction state).
+   * `model` previews the window of a model the user has not switched to yet.
+   */
+  sessionContext: (sessionId: string, agentId: string, model?: string) =>
+    apiRequest<{
+      session_id: string;
+      agent_id: string;
+      estimated_tokens: number;
+      context_window: number;
+      usage_ratio: number;
+      threshold_ratio: number;
+      checkpoint_count: number;
+      last_compacted_at: number | null;
+    }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/context?agent_id=${encodeURIComponent(agentId)}` +
+        (model ? `&model=${encodeURIComponent(model)}` : ''),
+    ),
+  /**
    * In-progress execution trace of a conversation, for restoring the streaming
    * card after a page refresh / session switch. `live` is null when idle.
    */

@@ -112,6 +112,7 @@
 - `GET /messages`、`GET /messages/sync`、`DELETE /messages?agent_id=...`
 - `GET /api/sessions`（含归档）、`GET /api/agents/activity`
 - `GET /api/sessions/:id/live-trace?agent_id=...`：进行中回合的内存轨迹快照（刷新/切会话恢复用）。严格校验 `requireAuth` + 智能体 RBAC + 会话归属，按 `(accountId, agentId, sessionId)` 三元组隔离；会话空闲或已结束返回 `data.live = null`，读到他人会话返回 404。同时在 `/sessions/:id/live-trace`（无 `/api` 前缀）提供同义路由。
+- `GET /api/sessions/:id/context?agent_id=...&model=...`：只读的上下文预算（自动压缩状态），返回 `{ estimated_tokens, context_window, usage_ratio, threshold_ratio, checkpoint_count, last_compacted_at }`。阈值默认 0.75，`context_window` 由 `resolveContextWindow()` 按 `model` 覆盖 → 会话偏好 → 智能体 `model_ref` → 平台默认解析出**真实窗口**（而非固定 128000）。隔离与 `live-trace` 完全一致（RBAC + 会话归属 + 三元组），未知或他人会话一律 404。同样支持 `/sessions/:id/context` 无前缀路由。
 
 ### 3.4 六大品类与广场
 - `GET/POST /api/projects`、`GET/PUT/DELETE /api/projects/:appId`
@@ -158,6 +159,8 @@
 | `turn_start` | `agent_id`、`session_id`、`turn_id`、`model?`、`thinking_level?` | Turn 开始（执行轨迹卡片初始化） |
 | `tool_call_started` / `tool_call_finished` | `agent_id`、`session_id`、`turn_id`、`step`、`tool_call_id`、`tool_name`、`status`、`is_error?`、`duration_ms?`、`presentation` | 单工具粒度事件；`presentation` 为服务端已脱敏、已剥离宿主机路径的语义化展示模型 |
 | `turn_end` | `agent_id`、`session_id`、`turn_id`、`status`、`steps`、`duration_ms` | Turn 结束；最终 `message` 会紧随其后携带 `trace` |
+| `context_usage` | `agent_id`、`session_id`、`estimated_tokens`、`context_window`、`usage_ratio` | 只读上下文占用（每步组装上下文后推送）；`context_window` 是当前模型的真实窗口。纯增量帧，旧客户端忽略 |
+| `session_compacted` | `agent_id`、`session_id`、`before_tokens`、`after_tokens`、`summary_preview` | 自动压缩落地，前端据此弹"上下文已自动压缩：98K → 18K"轻提示；`summary_preview` 已脱敏。纯增量帧 |
 | `message` | `id`、`session_id`、`contentType`、`content`、`fileUrl?`、`attachments?`、**`turn_id?`**、**`trace?`** | 出站/入站消息落地；`turn_id`/`trace` 为纯增量字段，旧客户端忽略 |
 | `agent_activity` | `agent_id`、`status`、`label?`、`toolName?` | 思考 / 调工具 / 作答 / 完成状态（`label` 现为具体动作，如「正在编辑 app/src/App.vue」） |
 | `agent_activity_snapshot` / `agent_activity_overview_snapshot` | 快照 | 连接建立或多标签页时的状态补齐 |

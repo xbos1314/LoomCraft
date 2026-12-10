@@ -4,7 +4,8 @@ import { getMaxToolOutputBytes, getToolConcurrency } from '../../config/env.js';
 import { logger } from '../../util/logger.js';
 import type { LlmMessage, LlmToolDefinition, TokenUsage } from '../llm/types.js';
 import type { RoutedStreamEvent } from '../llm/router.js';
-import { ShadowCompactor, buildContext } from '../session/compactor.js';
+import { ShadowCompactor, buildContext, buildDeterministicSummary, estimateTokens } from '../session/compactor.js';
+import { redactSecrets } from '../tools/pipeline.js';
 import type { SessionStore } from '../session/session-store.js';
 import type { ContentPart } from '../llm/types.js';
 import type {
@@ -83,7 +84,23 @@ export interface AgentLoopDeps {
   turnTimeoutMs?: number;
   concurrency?: number;
   maxToolOutputBytes?: number;
-  summarize?: (messages: LlmMessage[]) => Promise<string>;
+  /**
+   * LLM summarizer for Shadow Compaction. It receives the full turn identity so
+   * the engine can reuse the same router / RBAC / failover path as the turn
+   * itself instead of inventing a second LLM client.
+   *
+   * Omitting it keeps the loop fully functional: compaction then degrades to the
+   * deterministic local digest (never to a naive head-truncation).
+   */
+  summarize?: (params: {
+    accountId: string;
+    agentId: string;
+    modelOverride?: string;
+    sessionId?: string;
+    messages: LlmMessage[];
+    instructions?: string;
+    signal?: AbortSignal;
+  }) => Promise<string>;
 }
 
 interface AccumulatedToolCall {
@@ -232,6 +249,15 @@ export class AgentLoop {
     }
     const thinkingLevel = String(input.thinkingLevelOverride || meta.thinkingLevel || 'medium');
 
+    // ---- real context window of the effective model (doc 03 §2.3) ----
+    // Resolved ONCE per turn (and refreshed when the router fails over) so that
+    // context assembly and compaction always agree on the same budget: a 32K
+    // model must compact at ~24K, a 200K model at 150K — never at a hardcoded
+    // 96K derived from 128000.
+    let turnContextWindow = await this.contextWindowFor(input, modelOverride);
+    /** Set by the failover callback so the next step re-resolves the window. */
+    let pendingContextWindowModel = '';
+
     // ---- local abort controller: external signal OR turn timeout ----
     const localController = new AbortController();
     const abortExternal = () => localController.abort();
@@ -328,33 +354,48 @@ export class AgentLoop {
         const systemPrompt = await this.deps.buildSystemPrompt({ input, ctx });
         const events = await store.readSessionEvents(input.accountId, input.agentId, sessionId);
 
-        // Context assembly + shadow compaction.
+        if (pendingContextWindowModel) {
+          turnContextWindow = await this.contextWindowForModel(pendingContextWindowModel, turnContextWindow);
+          pendingContextWindowModel = '';
+        }
+
+        // Context assembly + shadow compaction. The same `turnContextWindow` is
+        // used for the trigger check and for the compaction itself.
         const built = buildContext({
           events,
           systemPrompt,
-          contextWindow: 128000,
+          contextWindow: turnContextWindow,
+          currentTurnId: turnId,
         });
         let messages = built.messages;
+        let contextTokens = built.totalEstimatedTokens;
         if (built.needsCompaction && this.deps.compactor) {
           const compacted = await this.deps.compactor.compact({
             events,
             systemPrompt,
-            contextWindow: await this.contextWindowFor(input, modelOverride),
+            contextWindow: turnContextWindow,
             keepRecentTurns: 3,
-            summarize: async ({ messages: oldMessages }) => {
-              if (this.deps.summarize) return this.deps.summarize(oldMessages);
-              return oldMessages
-                .map((message) =>
-                  message.content
-                    .map((part) => (part.type === 'text' ? part.text : `[${part.type}]`))
-                    .join(' '),
-                )
-                .join('\n')
-                .slice(0, 4000);
+            currentTurnId: turnId,
+            redact: redactSecrets,
+            summarize: async ({ messages: oldMessages, instructions }) => {
+              // No summarizer configured ⇒ deterministic local digest. Either
+              // way compaction must never break the turn.
+              if (!this.deps.summarize) return buildDeterministicSummary(oldMessages);
+              return this.deps.summarize({
+                accountId: input.accountId,
+                agentId: input.agentId,
+                modelOverride: modelOverride || undefined,
+                sessionId,
+                messages: oldMessages,
+                instructions,
+                signal: localController.signal,
+              });
             },
           });
           messages = compacted.messages;
+          contextTokens = compacted.estimatedTokens + estimateTokens(systemPrompt);
           if (compacted.checkpoint) {
+            const beforeTokens = built.totalEstimatedTokens;
             await appendEvent({
               type: 'compaction_checkpoint',
               summary: compacted.checkpoint.summary,
@@ -363,8 +404,21 @@ export class AgentLoop {
               ts: Date.now(),
             });
             emitActivity('thinking', { label: '上下文超过窗口阈值，已生成压缩检查点' });
+            this.emitSessionCompacted(input, {
+              agentId: input.agentId,
+              sessionId,
+              beforeTokens,
+              afterTokens: contextTokens,
+              summaryPreview: compacted.checkpoint.summary.slice(0, 200),
+            });
           }
         }
+        this.emitContextUsage(input, {
+          agentId: input.agentId,
+          sessionId,
+          estimatedTokens: contextTokens,
+          contextWindow: turnContextWindow,
+        });
 
         const toolDefs = this.deps.tools.toLlmToolDefinitions(ctx);
         const assistantParts: ContentPart[] = [];
@@ -404,6 +458,9 @@ export class AgentLoop {
           onFailover: (info) => {
             emitActivity('thinking', { label: '主模型限流或不可用，已自动切换备用模型' });
             logger.warn(`LLM failover: ${info.from} -> ${info.to} (${info.reason})`);
+            // The fallback model may have a different window; re-resolve it so
+            // the next step's compaction budget matches the model actually used.
+            pendingContextWindowModel = info.to;
           },
         })) {
           lastModelId = routed.modelId || lastModelId;
@@ -744,16 +801,71 @@ export class AgentLoop {
 
   private async contextWindowFor(input: TurnInput, modelOverride: string): Promise<number> {
     try {
-      const { resolveModelChain, resolveModelTarget } = await import('../llm/model-registry.js');
-      const chain = await resolveModelChain({
+      const { resolveContextWindow } = await import('../llm/model-registry.js');
+      return await resolveContextWindow({
         accountId: input.accountId,
         agentId: input.agentId,
         override: modelOverride || undefined,
       });
-      const target = chain.length > 0 ? await resolveModelTarget(chain[0]) : null;
-      return target?.model.contextWindow || 128000;
     } catch {
       return 128000;
+    }
+  }
+
+  /** Window of an explicitly named model (used after a failover). */
+  private async contextWindowForModel(modelId: string, fallback: number): Promise<number> {
+    try {
+      const { resolveModelTarget } = await import('../llm/model-registry.js');
+      const target = await resolveModelTarget(modelId);
+      const window = target?.model.contextWindow;
+      return typeof window === 'number' && window > 0 ? window : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** Read-only context badge push; a listener bug must never break the turn. */
+  private emitContextUsage(
+    input: TurnInput,
+    params: { agentId: string; sessionId: string; estimatedTokens: number; contextWindow: number },
+  ): void {
+    if (!input.onContextUsage) return;
+    const contextWindow = Math.max(1, Math.floor(params.contextWindow || 1));
+    const estimatedTokens = Math.max(0, Math.round(params.estimatedTokens || 0));
+    try {
+      input.onContextUsage({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        estimatedTokens,
+        contextWindow,
+        usageRatio: Math.round((estimatedTokens / contextWindow) * 100) / 100,
+      });
+    } catch (err) {
+      logger.warn(`onContextUsage failed: ${String(err)}`);
+    }
+  }
+
+  private emitSessionCompacted(
+    input: TurnInput,
+    params: {
+      agentId: string;
+      sessionId: string;
+      beforeTokens: number;
+      afterTokens: number;
+      summaryPreview: string;
+    },
+  ): void {
+    if (!input.onSessionCompacted) return;
+    try {
+      input.onSessionCompacted({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        beforeTokens: Math.max(0, Math.round(params.beforeTokens || 0)),
+        afterTokens: Math.max(0, Math.round(params.afterTokens || 0)),
+        summaryPreview: String(params.summaryPreview || '').slice(0, 200),
+      });
+    } catch (err) {
+      logger.warn(`onSessionCompacted failed: ${String(err)}`);
     }
   }
 

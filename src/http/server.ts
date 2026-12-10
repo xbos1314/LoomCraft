@@ -31,6 +31,7 @@ import * as fileStorage from "../media/fileStorage.js";
 import { getAccountTypingStates } from "../typing/state.js";
 import { handleMemoVoice, handleMemoList, handleMemoGet, handleMemoSend, handleMemoUpdate, handleMemoDelete, handleVoiceDownload } from "./memo-handlers.js";
 import {
+  handleSessionContext,
   handleSessionCreate,
   handleSessionDelete,
   handleSessionList,
@@ -399,6 +400,12 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         // Read-only recovery path for a refresh mid-turn. Both `/api/...` (web /
         // mobile) and the bare `/sessions/...` family are served by one handler.
         await handleSessionLiveTrace(res, req, parsedUrl, ctx);
+      } else if (
+        parsedUrl.pathname.match(/^(?:\/api)?\/sessions\/[^/]+\/context$/) &&
+        req.method === "GET"
+      ) {
+        // Read-only context-budget badge (estimated tokens / window / threshold).
+        await handleSessionContext(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/sessions\/[^/]+$/) && req.method === "PATCH") {
         await handleSessionUpdate(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/sessions\/[^/]+$/) && req.method === "DELETE") {
