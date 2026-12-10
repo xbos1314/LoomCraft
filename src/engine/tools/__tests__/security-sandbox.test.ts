@@ -51,6 +51,12 @@ const { getMiniprogramProjectPaths } = await import('../../../miniprogram/storag
 const type = await import('../types.js');
 type ToolExecutionContext = import('../types.js').ToolExecutionContext;
 
+// `config/env` runs dotenv while the imports above resolve, so a developer's
+// local `.env` can re-introduce `LOOMCRAFT_ALLOW_ADMIN_EXEC=true` after the
+// deletion at the top of this file. The suite asserts the *disabled* baseline,
+// so re-assert it once every module has been loaded.
+delete process.env.LOOMCRAFT_ALLOW_ADMIN_EXEC;
+
 const ALICE = 'chatclaw_alice_security';
 const BOB = 'chatclaw_bob_security';
 const ALICE_APP = 'mp_alice_sec';
