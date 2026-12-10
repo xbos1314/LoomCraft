@@ -13,7 +13,12 @@ import type { ToolExecResult, ToolExecutionContext } from '../../tools/types.js'
 import type { DeliveredMessage, TurnInput } from '../../types.js';
 import { LoomAgentEngine } from '../../loom-agent-engine.js';
 
-type Script = (ctx: { call: number; messages: LlmMessage[]; signal: AbortSignal }) => AsyncGenerator<RoutedStreamEvent>;
+type Script = (ctx: {
+  call: number;
+  messages: LlmMessage[];
+  signal: AbortSignal;
+  thinkingLevel?: string;
+}) => AsyncGenerator<RoutedStreamEvent>;
 
 function scriptedRouter(script: Script): RoutedStreamer & { calls: number } {
   const router = {
@@ -22,9 +27,15 @@ function scriptedRouter(script: Script): RoutedStreamer & { calls: number } {
       messages: LlmMessage[];
       signal: AbortSignal;
       tools: LlmToolDefinition[];
+      thinkingLevel?: string;
     }): AsyncGenerator<RoutedStreamEvent, void, unknown> {
       router.calls += 1;
-      for await (const event of script({ call: router.calls, messages: params.messages, signal: params.signal })) {
+      for await (const event of script({
+        call: router.calls,
+        messages: params.messages,
+        signal: params.signal,
+        thinkingLevel: params.thinkingLevel,
+      })) {
         yield event;
       }
     },
@@ -400,6 +411,154 @@ describe('AgentLoop (turn/step state machine)', () => {
     expect(after.map((e) => e.type)).toEqual(['session_start']);
     expect(await store.listSessionIds(accountId, agentId)).toContain(oldSessionId);
     expect((await store.readSessionEvents(accountId, agentId, oldSessionId)).length).toBeGreaterThan(0);
+  });
+
+  it('auto-recovers once when thinking exhausts max_tokens with zero output and zero tool calls', async () => {
+    const seenThinkingLevels: Array<string | undefined> = [];
+    const seenNudge: boolean[] = [];
+    const router = scriptedRouter(async function* ({ call, messages, thinkingLevel }) {
+      seenThinkingLevels.push(thinkingLevel);
+      seenNudge.push(
+        messages.some(
+          (m) =>
+            m.role === 'user' &&
+            m.content.some((p) => p.type === 'text' && p.text.includes('思考内容过长耗尽了 max_tokens')),
+        ),
+      );
+      if (call === 1) {
+        yield { event: { type: 'thinking_delta', delta: '长篇思考...'.repeat(200) }, modelId: 'deepseek/deepseek-flash' };
+        yield { event: { type: 'usage', inputTokens: 1000, outputTokens: 16384 }, modelId: 'deepseek/deepseek-flash' };
+        yield { event: { type: 'done', stopReason: 'max_tokens' }, modelId: 'deepseek/deepseek-flash' };
+        return;
+      }
+      for (const event of textReply('已直接完成修改')) yield event;
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const result = await loop.runTurn(
+      input({
+        text: '按照图片重新优化',
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(router.calls).toBe(2);
+    expect(seenThinkingLevels).toEqual(['medium', 'off']);
+    expect(seenNudge).toEqual([false, true]);
+    expect(result.status).toBe('completed');
+    expect(delivered[0]?.text).toBe('已直接完成修改');
+
+    // Wasted empty-text thinking step must not pollute the session journal
+    const events = await store.readActiveEvents(accountId, agentId);
+    const assistantSteps = events.filter((e) => e.type === 'assistant_step');
+    expect(assistantSteps).toHaveLength(1);
+  });
+
+  it('reports max_tokens failure honestly instead of fake completion when retry also exhausts budget', async () => {
+    const router = scriptedRouter(async function* () {
+      yield { event: { type: 'thinking_delta', delta: '无休止的思考...' }, modelId: 'deepseek/deepseek-flash' };
+      yield { event: { type: 'usage', inputTokens: 800, outputTokens: 16384 }, modelId: 'deepseek/deepseek-flash' };
+      yield { event: { type: 'done', stopReason: 'max_tokens' }, modelId: 'deepseek/deepseek-flash' };
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const activities: string[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const result = await loop.runTurn(
+      input({
+        text: '帮我修改代码',
+        onActivity: (evt) => activities.push(evt.status),
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(router.calls).toBe(2); // initial + 1 recovery retry
+    expect(result.status).toBe('max_tokens');
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text).toContain('max_tokens');
+    expect(delivered[0].text).not.toContain('任务已处理完成');
+    expect(activities[activities.length - 1]).toBe('failed');
+  });
+
+  it('preserves partial text with an explicit truncation notice when max_tokens cuts off a reply', async () => {
+    const router = scriptedRouter(async function* () {
+      yield { event: { type: 'text_delta', delta: '这是已经输出到一半的正文内容' }, modelId: 'test/model' };
+      yield { event: { type: 'usage', inputTokens: 100, outputTokens: 4096 }, modelId: 'test/model' };
+      yield { event: { type: 'done', stopReason: 'max_tokens' }, modelId: 'test/model' };
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const result = await loop.runTurn(
+      input({
+        text: '写一篇长报告',
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(router.calls).toBe(1);
+    expect(result.status).toBe('max_tokens');
+    expect(delivered[0].text).toContain('这是已经输出到一半的正文内容');
+    expect(delivered[0].text).toContain('max_tokens');
+  });
+
+  it('never reports an empty no-op turn as completed', async () => {
+    const router = scriptedRouter(async function* () {
+      yield { event: { type: 'usage', inputTokens: 50, outputTokens: 0 }, modelId: 'test/model' };
+      yield { event: { type: 'done', stopReason: 'end_turn' }, modelId: 'test/model' };
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const activities: string[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'ok' })));
+    const result = await loop.runTurn(
+      input({
+        text: '你好',
+        onActivity: (evt) => activities.push(evt.status),
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(result.status).toBe('failed');
+    expect(delivered[0].text).toContain('空内容');
+    expect(delivered[0].text).not.toContain('任务已处理完成');
+    expect(activities[activities.length - 1]).toBe('failed');
+  });
+
+  it('reports actual tool execution count when tools ran but the model omitted a closing summary', async () => {
+    const router = scriptedRouter(async function* ({ call }) {
+      if (call === 1) {
+        for (const event of toolCallReply([{ index: 0, id: 'c1', name: 'read_file', args: '{"path":"a.txt"}' }])) {
+          yield event;
+        }
+        return;
+      }
+      yield { event: { type: 'done', stopReason: 'end_turn' }, modelId: 'test/model' };
+    });
+
+    const delivered: DeliveredMessage[] = [];
+    const loop = makeLoop(router, makeExecutor(async () => ({ ok: true, content: 'hello' })));
+    const result = await loop.runTurn(
+      input({
+        text: '读一下文件',
+        onDeliverMessage: async (msg) => {
+          delivered.push(msg);
+        },
+      }),
+    );
+
+    expect(result.status).toBe('completed');
+    expect(delivered[0].text).toContain('1 个工具操作');
+    expect(delivered[0].text).not.toContain('任务已处理完成');
   });
 });
 

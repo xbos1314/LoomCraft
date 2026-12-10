@@ -214,6 +214,10 @@ export class AgentLoop {
     let status: TurnStatus = 'completed';
     let errorMessage: string | undefined;
     let lastModelId = '';
+    let executedToolCalls = 0;
+    let thinkingExhaustedRetries = 0;
+    let nextStepThinkingLevelOverride: string | null = null;
+    let transientRecoveryPrompt: string | null = null;
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
     const loopGuard = new Map<string, { count: number; lastError: boolean }>();
     const maxSteps = this.deps.maxSteps ?? 40;
@@ -304,15 +308,27 @@ export class AgentLoop {
         let textBuffer = '';
         let stopReason = 'end_turn';
         let stepFailed: string | undefined;
+        const effectiveStepThinkingLevel = nextStepThinkingLevelOverride ?? thinkingLevel;
+        nextStepThinkingLevelOverride = null;
+        const stepMessages: LlmMessage[] = transientRecoveryPrompt
+          ? [
+              ...messages,
+              {
+                role: 'user',
+                content: [{ type: 'text', text: transientRecoveryPrompt }],
+              },
+            ]
+          : messages;
+        transientRecoveryPrompt = null;
 
         for await (const routed of this.deps.router.streamWithFallback({
           accountId: input.accountId,
           agentId: input.agentId,
           modelOverride: modelOverride || undefined,
           systemPrompt,
-          messages,
+          messages: stepMessages,
           tools: toolDefs,
-          thinkingLevel: thinkingLevel,
+          thinkingLevel: effectiveStepThinkingLevel,
           signal: localController.signal,
           sessionId: sessionId,
           onFailover: (info) => {
@@ -372,6 +388,31 @@ export class AgentLoop {
           });
         }
 
+        const isThinkingExhausted =
+          !stepFailed &&
+          stopReason === 'max_tokens' &&
+          textBuffer.trim().length === 0 &&
+          orderedCalls.length === 0;
+
+        if (stopReason === 'max_tokens') {
+          logger.warn(
+            `Turn ${turnId} step ${step} hit max_tokens (model=${lastModelId || 'unknown'}, thinkingChars=${thinkingBuffer.length}, textChars=${textBuffer.length}, toolCalls=${orderedCalls.length}, outputTokens=${usage.outputTokens})`,
+          );
+        }
+
+        // Auto-recovery (at most once per turn): when reasoning burns the entire
+        // max_tokens budget with zero text and zero tool calls, skip polluting the
+        // session journal with the wasted thinking blob and retry with thinking
+        // downgraded so the model can act directly.
+        if (isThinkingExhausted && !localController.signal.aborted && thinkingExhaustedRetries < 1 && step < maxSteps) {
+          thinkingExhaustedRetries += 1;
+          nextStepThinkingLevelOverride = 'off';
+          transientRecoveryPrompt =
+            '[系统提示] 上一步思考内容过长耗尽了 max_tokens 预算，未能输出正文或发起工具调用。请大幅压缩思考过程，直接调用工具执行或给出简洁回复。';
+          emitActivity('thinking', { label: '思考耗尽输出预算，正在降级思考强度重试' });
+          continue;
+        }
+
         await appendEvent({
           type: 'assistant_step',
           turnId,
@@ -399,7 +440,15 @@ export class AgentLoop {
           if (!localController.signal.aborted && step < maxSteps && (await consumeSteers(step))) {
             continue;
           }
-          status = stopReason === 'max_tokens' ? 'completed' : 'completed';
+          if (stopReason === 'max_tokens') {
+            status = 'max_tokens';
+            errorMessage =
+              textBuffer.trim().length === 0
+                ? '思考阶段耗尽了 max_tokens 输出预算，未能生成回复或工具调用'
+                : '模型输出触达 max_tokens 上限被截断';
+          } else {
+            status = 'completed';
+          }
           break;
         }
         if (step === maxSteps) {
@@ -408,6 +457,7 @@ export class AgentLoop {
         }
 
         // ---- tool phase ----
+        executedToolCalls += orderedCalls.length;
         emitActivity('tool', { label: `执行 ${orderedCalls.length} 个工具调用` });
         const results = await this.executeToolCalls({
           calls: orderedCalls,
@@ -476,6 +526,22 @@ export class AgentLoop {
       status = 'aborted';
     }
 
+    const attachments = [...turnArtifacts.values()].map((artifact) => ({
+      type: artifact.type,
+      fileName: artifact.fileName,
+      filePath: artifact.filePath,
+      durationMs: artifact.durationMs,
+      caption: artifact.caption,
+    }));
+    const hasFinalText = finalText.trim().length > 0;
+    const hasAttachments = attachments.length > 0;
+
+    // Never report an empty no-op turn as completed.
+    if (status === 'completed' && !hasFinalText && !hasAttachments && executedToolCalls === 0) {
+      status = 'failed';
+      errorMessage = errorMessage || '模型本轮返回了空内容，未执行任何操作';
+    }
+
     await appendEvent({
       type: 'turn_end',
       turnId,
@@ -486,34 +552,43 @@ export class AgentLoop {
     await store.recordUsage(input.accountId, input.agentId, usage);
 
     if (input.onDeliverMessage) {
-      const attachments = [...turnArtifacts.values()].map((artifact) => ({
-        type: artifact.type,
-        fileName: artifact.fileName,
-        filePath: artifact.filePath,
-        durationMs: artifact.durationMs,
-        caption: artifact.caption,
-      }));
-      const deliverable: DeliveredMessage =
-        finalText.trim().length > 0 || attachments.length > 0
-          ? {
-              text:
-                attachments.length > 0
-                  ? stripArtifactLinks(finalText, attachments.map((a) => a.filePath))
-                  : finalText,
-              attachments: attachments.length > 0 ? attachments : undefined,
-              kind: 'final',
-            }
-          : {
-              text:
-                status === 'failed'
-                  ? `抱歉，本次执行失败：${errorMessage || '未知错误'}`
-                  : status === 'aborted'
-                    ? '已停止生成。'
-                    : status === 'max_steps_reached'
-                      ? '已达到最大执行步数，任务可能尚未完成，请补充指令后继续。'
-                      : '任务已处理完成。',
-              kind: 'final',
-            };
+      let deliverable: DeliveredMessage;
+      if (hasFinalText || hasAttachments) {
+        let deliveredText = hasAttachments
+          ? stripArtifactLinks(finalText, attachments.map((a) => a.filePath))
+          : finalText;
+        if (status === 'max_tokens') {
+          const truncationNotice =
+            '> ⚠️ 本轮输出已触达模型最大输出上限（max_tokens）被截断，可回复「继续」或在「模型管理」调大该模型的最大输出 Token。';
+          deliveredText = deliveredText.trim()
+            ? `${deliveredText}\n\n${truncationNotice}`
+            : truncationNotice;
+        }
+        deliverable = {
+          text: deliveredText,
+          attachments: hasAttachments ? attachments : undefined,
+          kind: 'final',
+        };
+      } else {
+        let fallbackText: string;
+        if (status === 'max_tokens') {
+          fallbackText =
+            `本轮模型输出触达 max_tokens 上限${usage.outputTokens > 0 ? `（本次输出 ${usage.outputTokens} tokens）` : ''}，` +
+            `思考阶段耗尽了全部预算，未能生成回复或执行操作。请在「模型管理」调大该模型的最大输出 Token（推理模型建议 ≥ 32K/64K），或切换模型后重试。`;
+        } else if (status === 'failed') {
+          fallbackText = `抱歉，本次执行失败：${errorMessage || '未知错误'}`;
+        } else if (status === 'aborted') {
+          fallbackText = '已停止生成。';
+        } else if (status === 'max_steps_reached') {
+          fallbackText = '已达到最大执行步数，任务可能尚未完成，请补充指令后继续。';
+        } else {
+          fallbackText = `已执行完 ${executedToolCalls} 个工具操作，模型未附带额外文字总结。`;
+        }
+        deliverable = {
+          text: fallbackText,
+          kind: 'final',
+        };
+      }
       try {
         await input.onDeliverMessage(deliverable);
       } catch (err) {
@@ -521,9 +596,15 @@ export class AgentLoop {
       }
     }
 
+    const finalActivityStatus =
+      status === 'failed' || status === 'max_tokens'
+        ? 'failed'
+        : status === 'aborted'
+          ? 'idle'
+          : 'succeeded';
     emitActivity(
-      status === 'failed' ? 'failed' : status === 'aborted' ? 'idle' : 'succeeded',
-      status === 'failed' ? { label: errorMessage } : undefined,
+      finalActivityStatus,
+      finalActivityStatus === 'failed' ? { label: errorMessage } : undefined,
     );
 
     return {

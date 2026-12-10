@@ -469,6 +469,7 @@
               <div class="quick-nums">
                 <button type="button" class="mini-num-btn" @click="modelForm.maxTokens = 8192">8K</button>
                 <button type="button" class="mini-num-btn" @click="modelForm.maxTokens = 16384">16K</button>
+                <button type="button" class="mini-num-btn" @click="modelForm.maxTokens = 32768">32K</button>
                 <button type="button" class="mini-num-btn" @click="modelForm.maxTokens = 65536">64K</button>
                 <button type="button" class="mini-num-btn" @click="modelForm.maxTokens = 131072">128K</button>
               </div>
@@ -488,6 +489,12 @@
                 <SvgIcon name="eye" :size="12" />
                 <span>支持图片多模态输入 (Image)</span>
               </label>
+            </div>
+            <div v-if="modelForm.reasoning && Number(modelForm.maxTokens || 0) <= 16384" class="reasoning-budget-warn">
+              <span>推理模型的思考过程与正文/工具调用共享 Max Tokens，当前 ≤ 16K 容易在思考阶段耗尽预算，建议调至 32K–64K 或关闭深度思考。</span>
+              <button type="button" class="mini-num-btn reasoning-budget-btn" @click="modelForm.maxTokens = 65536">
+                设为 64K
+              </button>
             </div>
           </div>
 
@@ -1049,6 +1056,25 @@ onMounted(() => {
   cursor: pointer;
 }
 .mini-num-btn:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.reasoning-budget-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: #f59e0b;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.reasoning-budget-btn {
+  flex-shrink: 0;
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #f59e0b;
+}
 .cost-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 640px) { .cost-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

@@ -1014,9 +1014,13 @@ async function dispatchToAgent(
       },
       onDeliverMessage: deliver,
     });
-    if (result.status === "failed") publishAgentActivity(accountId, resolvedAgentId, "failed", { sessionId: sessionId || undefined });
-    else if (result.status === "aborted") publishAgentActivity(accountId, resolvedAgentId, "idle", { sessionId: sessionId || undefined });
-    else publishAgentActivity(accountId, resolvedAgentId, "succeeded", { sessionId: sessionId || undefined });
+    if (result.status === "failed" || result.status === "max_tokens") {
+      publishAgentActivity(accountId, resolvedAgentId, "failed", { sessionId: sessionId || undefined });
+    } else if (result.status === "aborted") {
+      publishAgentActivity(accountId, resolvedAgentId, "idle", { sessionId: sessionId || undefined });
+    } else {
+      publishAgentActivity(accountId, resolvedAgentId, "succeeded", { sessionId: sessionId || undefined });
+    }
   } catch (err) {
     publishAgentActivity(accountId, resolvedAgentId, "failed", { sessionId: sessionId || undefined });
     log.error(`dispatchToAgent failed: ${String(err)}`);

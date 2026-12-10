@@ -122,7 +122,7 @@ export interface TurnInput {
   onSteerApplied?: (steers: SteerMessage[], step: number) => Promise<void> | void;
 }
 
-export type TurnStatus = 'completed' | 'aborted' | 'failed' | 'max_steps_reached';
+export type TurnStatus = 'completed' | 'aborted' | 'failed' | 'max_steps_reached' | 'max_tokens';
 
 export interface TurnResult {
   turnId: string;

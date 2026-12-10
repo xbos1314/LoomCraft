@@ -89,9 +89,13 @@ export async function runSurfaceTurn(options: SurfaceTurnOptions): Promise<TurnR
           },
     });
 
-    if (result.status === 'failed') publishAgentActivity(accountId, agentId, 'failed', { sessionId });
-    else if (result.status === 'aborted') publishAgentActivity(accountId, agentId, 'idle', { sessionId });
-    else publishAgentActivity(accountId, agentId, 'succeeded', { sessionId });
+    if (result.status === 'failed' || result.status === 'max_tokens') {
+      publishAgentActivity(accountId, agentId, 'failed', { sessionId });
+    } else if (result.status === 'aborted') {
+      publishAgentActivity(accountId, agentId, 'idle', { sessionId });
+    } else {
+      publishAgentActivity(accountId, agentId, 'succeeded', { sessionId });
+    }
     return result;
   } catch (err) {
     publishAgentActivity(accountId, agentId, 'failed', { sessionId });
