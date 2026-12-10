@@ -99,6 +99,9 @@ export async function handleAdminOverview(
   const promoCount = projects.filter((p) => p.kind === 'promo').length;
   const publishedCount = projects.filter((p) => p.publishStatus === 'published').length;
   const pendingReviewCount = projects.filter((p) => p.publishStatus === 'pending_review').length;
+  // 草稿 = 从未发布过的作品；与待审核严格区分，二者不再合并成一个余量数字。
+  const draftCount = projects.filter((p) => !p.publishStatus || p.publishStatus === 'unpublished').length;
+  const rejectedCount = projects.filter((p) => p.publishStatus === 'rejected').length;
   const totalViews = projects.reduce((sum, p) => sum + Number(p.viewCount || 0), 0);
 
   sendOk(res, {
@@ -115,6 +118,8 @@ export async function handleAdminOverview(
       promoCount,
       publishedCount,
       pendingReviewCount,
+      draftCount,
+      rejectedCount,
       documentsTotal: allDocs.total,
       myMemoCount: memoCount,
       totalViews,
@@ -865,20 +870,45 @@ export async function handleAdminAuditLogs(
   parsedUrl: ParsedUrl,
   ctx: RequestContext | null,
 ): Promise<void> {
-  const authCtx = await ensurePerm(res, ctx, 'system:view');
+  const authCtx = await ensurePerm(res, ctx, 'audit:view');
   if (!authCtx) return;
 
-  const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10));
-  const pageSize = Math.min(100, Math.max(1, parseInt(parsedUrl.searchParams.get('page_size') || '20', 10)));
-  const action = parsedUrl.searchParams.get('action') || undefined;
-  const result = await platformDB.queryAuditLogs({ page, pageSize, action });
+  const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(parsedUrl.searchParams.get('page_size') || '20', 10) || 20));
+  const action = (parsedUrl.searchParams.get('action') || '').trim() || undefined;
+  const actionPrefix = (parsedUrl.searchParams.get('action_prefix') || '').trim() || undefined;
+  const keyword = (parsedUrl.searchParams.get('q') || '').trim() || undefined;
+  const accountId = (parsedUrl.searchParams.get('account_id') || '').trim() || undefined;
+  const targetType = (parsedUrl.searchParams.get('target_type') || '').trim() || undefined;
+  const startTime = parseTimeParam(parsedUrl.searchParams.get('start_time'));
+  const endTime = parseTimeParam(parsedUrl.searchParams.get('end_time'));
+
+  const [result, actions] = await Promise.all([
+    platformDB.queryAuditLogs({ page, pageSize, action, actionPrefix, accountId, keyword, targetType, startTime, endTime }),
+    platformDB.listAuditActions().catch(() => []),
+  ]);
   sendOk(res, {
     items: result.data,
     total: result.total,
     page: result.page,
     pageSize: result.pageSize,
     totalPages: result.totalPages,
+    actions,
   });
+}
+
+/** 接受毫秒时间戳或 ISO 日期字符串；非法值返回 undefined */
+function parseTimeParam(raw: string | null): number | undefined {
+  const value = String(raw || '').trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return undefined;
+    // 10 位按秒解释，13 位按毫秒解释
+    return value.length <= 10 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 // Public simple directory of users for project/document ACL pickers (non-sensitive fields only)

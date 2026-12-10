@@ -62,7 +62,7 @@
           <span>云文件交付中心</span>
         </button>
 
-        <template v-if="hasPerm('user:manage') || hasPerm('role:manage') || hasPerm('model:manage')">
+        <template v-if="hasPerm('user:manage') || hasPerm('role:manage') || hasPerm('model:manage') || hasPerm('audit:view')">
           <div class="nav-group-label">系统与权限治理</div>
           <button v-if="hasPerm('model:manage')" class="nav-item" :class="{ active: activeNav === 'models' }" @click="selectNav('models')">
             <SvgIcon name="cpu" :size="16" />
@@ -75,6 +75,10 @@
           <button v-if="hasPerm('role:manage')" class="nav-item" :class="{ active: activeNav === 'roles' }" @click="selectNav('roles')">
             <SvgIcon name="shield-check" :size="16" />
             <span>角色管理</span>
+          </button>
+          <button v-if="hasPerm('audit:view')" class="nav-item" :class="{ active: activeNav === 'audit' }" @click="selectNav('audit')">
+            <SvgIcon name="file-text" :size="16" />
+            <span>审计日志</span>
           </button>
         </template>
       </nav>
@@ -124,7 +128,12 @@
             <SvgIcon name="rotate-ccw" :size="13" />
             <span>返回 {{ sessionStore.previousSession.displayName }}</span>
           </button>
-          <button class="btn btn-sm header-role-btn" @click="showRoleSwitcher = true" title="在赛场快速切换评委/创作者/审核员视角体验 RBAC 门禁">
+          <button
+            v-if="hasPerm('user:manage')"
+            class="btn btn-sm header-role-btn"
+            @click="showRoleSwitcher = true"
+            title="在赛场快速切换评委/创作者/审核员视角体验 RBAC 门禁"
+          >
             <SvgIcon name="arrow-left-right" :size="13" />
             <span class="header-btn-label">演示视角切换</span>
           </button>
@@ -151,6 +160,7 @@
             key="studio"
             :initial-agent-id="studioTargetAgentId"
             :initial-model="studioTargetModel"
+            :initial-session-id="studioTargetSessionId"
             @session-change="onStudioSessionChange"
             @navigate="selectNav($event)"
           />
@@ -167,6 +177,7 @@
           <ModelsView v-else-if="activeNav === 'models'" key="models" />
           <UsersView v-else-if="activeNav === 'users'" key="users" />
           <RolesView v-else-if="activeNav === 'roles'" key="roles" />
+          <AuditLogView v-else-if="activeNav === 'audit'" key="audit" />
         </Transition>
       </main>
     </div>
@@ -202,7 +213,7 @@
         <span>云文件交付中心</span>
       </button>
       <span class="dock-sep"></span>
-      <button class="dock-btn" @click="showRoleSwitcher = true">
+      <button v-if="hasPerm('user:manage')" class="dock-btn" @click="showRoleSwitcher = true">
         <SvgIcon name="arrow-left-right" :size="14" />
         <span>视角切换</span>
       </button>
@@ -297,6 +308,7 @@ import FilesView from './views/FilesView.vue';
 import ModelsView from './views/ModelsView.vue';
 import UsersView from './views/UsersView.vue';
 import RolesView from './views/RolesView.vue';
+import AuditLogView from './views/AuditLogView.vue';
 import AgentPetWidget from './components/AgentPetWidget.vue';
 
 const ROUTE_BASE = '/web';
@@ -311,6 +323,7 @@ const VALID_ROUTES = [
   'models',
   'users',
   'roles',
+  'audit',
 ] as const;
 type RouteKey = (typeof VALID_ROUTES)[number];
 
@@ -363,6 +376,11 @@ const activeNav = ref<RouteKey>(initialRoute.nav);
 const mobileNavOpen = ref(false);
 const studioTargetAgentId = ref(initialRoute.agentId);
 const studioTargetModel = ref(initialRoute.model);
+/**
+ * 从广场「做同款」或项目管理「新建」跳转时，携带服务端返回的 session_id。
+ * 工坊据此精准接管该会话，不依赖 localStorage 的「上次会话」猜测。
+ */
+const studioTargetSessionId = ref('');
 const showRoleSwitcher = ref(false);
 
 function updateDocumentTitle(nav: RouteKey) {
@@ -402,18 +420,22 @@ function selectNav(tab: string, options: { replace?: boolean } = {}) {
 function openStudioWithAgent(agentId: string) {
   studioTargetAgentId.value = agentId;
   studioTargetModel.value = '';
+  studioTargetSessionId.value = '';
   selectNav('studio');
 }
 
-function openStudioWithTarget(payload: { agentId: string; model?: string }) {
+function openStudioWithTarget(payload: { agentId: string; model?: string; sessionId?: string }) {
   studioTargetAgentId.value = payload.agentId || '';
   studioTargetModel.value = payload.model || '';
+  studioTargetSessionId.value = payload.sessionId || '';
   selectNav('studio');
 }
 
-function onStudioSessionChange(payload: { agentId: string; model?: string }) {
+function onStudioSessionChange(payload: { agentId: string; model?: string; sessionId?: string }) {
   studioTargetAgentId.value = payload.agentId || '';
   studioTargetModel.value = payload.model || '';
+  // 工坊已接管一次性目标会话，清空避免下次进入时又被拉回旧会话。
+  studioTargetSessionId.value = '';
   if (activeNav.value === 'studio') {
     syncBrowserUrl('studio', {
       replace: true,
@@ -507,6 +529,7 @@ const NAV_META: Record<string, { title: string; subtitle: string; icon: string }
   models: { title: '模型管理中心', subtitle: '模型服务商、API 密钥、默认主备路由与连通性探测', icon: 'cpu' },
   users: { title: '用户管理', subtitle: '成员账号、多角色绑定与智能体白名单', icon: 'users' },
   roles: { title: '角色管理', subtitle: 'RBAC 权限矩阵与资源授权反查', icon: 'shield-check' },
+  audit: { title: '审计日志', subtitle: '平台治理留痕检索与操作追溯', icon: 'file-text' },
 };
 
 const currentMeta = computed(() => NAV_META[activeNav.value] || NAV_META.dashboard);
@@ -539,6 +562,7 @@ function ensureNavAllowed(preferred?: string) {
   if (target === 'models' && !hasPerm('model:manage')) target = 'dashboard';
   if (target === 'users' && !hasPerm('user:manage')) target = 'dashboard';
   if (target === 'roles' && !hasPerm('role:manage')) target = 'dashboard';
+  if (target === 'audit' && !hasPerm('audit:view')) target = 'dashboard';
   activeNav.value = target;
   syncBrowserUrl(target, {
     replace: true,

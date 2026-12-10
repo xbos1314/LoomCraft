@@ -96,7 +96,33 @@ export const api = {
   // Dashboard & System
   overview: () => apiRequest<any>('/api/admin/overview'),
   systemOverview: () => apiRequest<any>('/system/overview'),
-  auditLogs: (page = 1, pageSize = 20) => apiRequest<any>(`/api/admin/audit-logs?page=${page}&page_size=${pageSize}`),
+  auditLogs: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      action?: string;
+      actionPrefix?: string;
+      keyword?: string;
+      accountId?: string;
+      targetType?: string;
+      startTime?: number;
+      endTime?: number;
+    } = {},
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params.page || 1));
+    qs.set('page_size', String(params.pageSize || 20));
+    if (params.action) qs.set('action', params.action);
+    if (params.actionPrefix) qs.set('action_prefix', params.actionPrefix);
+    if (params.keyword) qs.set('q', params.keyword);
+    if (params.accountId) qs.set('account_id', params.accountId);
+    if (params.targetType) qs.set('target_type', params.targetType);
+    if (params.startTime) qs.set('start_time', String(params.startTime));
+    if (params.endTime) qs.set('end_time', String(params.endTime));
+    return apiRequest<{ items: any[]; total: number; page: number; pageSize: number; totalPages: number; actions: Array<{ action: string; count: number }> }>(
+      `/api/admin/audit-logs?${qs.toString()}`,
+    );
+  },
   seedDemo: () => apiRequest<any>('/api/admin/seed-demo', { method: 'POST' }),
   gameLeaderboard: (appId: string, limit = 20) =>
     apiRequest<{ items: any[]; source?: string }>(`/api/minigame/${encodeURIComponent(appId)}/sdk/leaderboard?limit=${limit}`),

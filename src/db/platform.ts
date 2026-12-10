@@ -49,7 +49,8 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { code: 'user:manage', name: '用户管理', group: '权限治理', description: '新增、编辑、禁用用户与重置密码' },
   { code: 'role:manage', name: '角色管理', group: '权限治理', description: '维护角色、功能权限与资源授权关系' },
   { code: 'model:manage', name: '模型与服务商管理', group: '系统运维', description: '管理大模型服务商、API 密钥、模型清单、默认主备路由与连通性测试' },
-  { code: 'system:view', name: '系统监控与审计', group: '系统运维', description: '查看服务器资源看板与平台审计日志' },
+  { code: 'system:view', name: '系统监控与审计', group: '系统运维', description: '查看服务器资源看板、运行状态与近期治理留痕概览' },
+  { code: 'audit:view', name: '审计日志查看', group: '系统运维', description: '进入审计日志页面，按操作人、动作、时间范围检索全平台治理留痕' },
 ];
 
 export interface RoleRecord {
@@ -1382,7 +1383,16 @@ export async function queryAuditLogs(params: {
   page?: number;
   pageSize?: number;
   action?: string;
+  /** 动作类别前缀（如 user / project / tool），按 `前缀.` 匹配 */
+  actionPrefix?: string;
   accountId?: string;
+  /** 关键词：模糊匹配操作人、动作、对象 ID 与详情 JSON */
+  keyword?: string;
+  targetType?: string;
+  /** 起始时间（毫秒，含） */
+  startTime?: number;
+  /** 结束时间（毫秒，含） */
+  endTime?: number;
 } = {}): Promise<{ data: AuditLogRecord[]; total: number; page: number; pageSize: number; totalPages: number }> {
   return withDb((database) => {
     const page = Math.max(1, params.page ?? 1);
@@ -1393,10 +1403,33 @@ export async function queryAuditLogs(params: {
     if (params.action) {
       conditions.push('action = ?');
       values.push(params.action);
+    } else if (params.actionPrefix) {
+      conditions.push("(action = ? OR action LIKE ? ESCAPE '\\')");
+      values.push(params.actionPrefix, `${params.actionPrefix.replace(/[%_]/g, (m) => `\\${m}`)}.%`);
     }
     if (params.accountId) {
       conditions.push('account_id = ?');
       values.push(params.accountId);
+    }
+    if (params.targetType) {
+      conditions.push('target_type = ?');
+      values.push(params.targetType);
+    }
+    const keyword = String(params.keyword || '').trim();
+    if (keyword) {
+      const like = `%${keyword.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+      conditions.push(
+        "(username LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\' OR detail_json LIKE ? ESCAPE '\\')",
+      );
+      values.push(like, like, like, like);
+    }
+    if (Number.isFinite(params.startTime)) {
+      conditions.push('created_at >= ?');
+      values.push(Number(params.startTime));
+    }
+    if (Number.isFinite(params.endTime)) {
+      conditions.push('created_at <= ?');
+      values.push(Number(params.endTime));
     }
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const countRes = database.exec(`SELECT COUNT(*) FROM audit_logs ${whereClause}`, values);
@@ -1409,6 +1442,20 @@ export async function queryAuditLogs(params: {
       ? dataRes[0].values.map((row) => rowToAuditLog(dataRes[0].columns, row))
       : [];
     return { data, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+  });
+}
+
+/** 审计动作枚举，用于前端筛选下拉（按出现频次排序） */
+export async function listAuditActions(): Promise<Array<{ action: string; count: number }>> {
+  return withDb((database) => {
+    const res = database.exec(
+      `SELECT action, COUNT(*) AS c FROM audit_logs GROUP BY action ORDER BY c DESC, action ASC`,
+    );
+    if (res.length === 0) return [];
+    return res[0].values.map((row) => ({
+      action: String(row[0] ?? ''),
+      count: Number(row[1] ?? 0),
+    }));
   });
 }
 
