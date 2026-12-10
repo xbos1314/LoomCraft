@@ -162,7 +162,7 @@
           <span>该会话已归档，仅可查看历史消息。取消归档后可继续对话。</span>
           <button type="button" class="btn btn-sm" @click="unarchiveSession(currentSession)">取消归档</button>
         </div>
-        <div ref="msgBox" class="msg-list">
+        <div ref="msgBox" class="msg-list" @scroll.passive="onMsgListScroll">
           <div v-if="!messages.length" class="welcome-box">
             <div class="icon-box" style="width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 16px;">
               <SvgIcon name="sparkles" :size="24" />
@@ -352,6 +352,11 @@
               </template>
 
               <!-- 2. Text / Markdown body (skipped if purely auto-placeholder for attached media) -->
+              <ExecutionTracePanel
+                v-if="m.trace && m.direction !== 'inbound'"
+                :trace="m.trace"
+                :live="false"
+              />
               <div
                 v-if="hasVisibleMessageText(m)"
                 class="msg-text md-body"
@@ -468,6 +473,23 @@
               </div>
 
               <div class="msg-time">{{ formatTime(m.createdAt || m.timestamp) }}</div>
+            </div>
+          </div>
+
+          <!-- Streaming assistant bubble: thinking / tool cards appear live, and
+               the same card is replaced in-place by the persisted message. -->
+          <div v-if="currentLiveTurn" class="msg-row assistant msg-row--streaming">
+            <div class="msg-bubble msg-bubble--streaming">
+              <ExecutionTracePanel
+                :trace="currentLiveTurn.trace"
+                :live="true"
+                :default-expanded="true"
+              />
+              <div v-if="streamingText" class="msg-text md-body" v-html="streamingHtml"></div>
+              <div v-else-if="!currentLiveTurn.trace?.steps?.length" class="streaming-hint">
+                <span class="streaming-dots"><i></i><i></i><i></i></span>
+                <span>正在准备执行…</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1282,6 +1304,7 @@ import {
 } from '../stores/session';
 import SvgIcon from '../components/SvgIcon.vue';
 import QualityGateCard from '../components/QualityGateCard.vue';
+import ExecutionTracePanel from '../components/ExecutionTracePanel.vue';
 
 const props = defineProps<{ initialAgentId?: string; initialModel?: string }>();
 const emit = defineEmits<{
@@ -1344,6 +1367,31 @@ interface PendingAttachment {
 
 const pendingAttachments = ref<PendingAttachment[]>([]);
 let attachSeq = 1;
+
+/**
+ * Live execution-trace state, isolated per conversation.
+ *
+ * Keyed by `sessionId` so two conversations streaming in parallel can never
+ * bleed into each other; `currentLiveTurn` additionally pins the agent id.
+ */
+interface LiveTurnViewState {
+  turnId: string;
+  sessionId: string;
+  agentId: string;
+  text: string;
+  trace: any;
+  updatedAt: number;
+  handedOff?: boolean;
+}
+
+const liveTurnsBySession = ref<Record<string, LiveTurnViewState>>({});
+/** Throttled copy of the streaming text actually rendered as Markdown. */
+const streamingText = ref('');
+let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let lastStreamFlushAt = 0;
+let liveFinishTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+/** Only auto-scroll while the reader is parked near the bottom. */
+let stickToBottom = true;
 
 const imageLightbox = ref<{ visible: boolean; url: string; name: string }>({
   visible: false,
@@ -1444,6 +1492,9 @@ function normalizeChatMessage(raw: any): any {
     app_id: raw.app_id || raw.appId || '',
     document_id: raw.document_id || raw.documentId || '',
     createdAt: raw.createdAt || raw.created_at || raw.timestamp || Date.now(),
+    // Execution trace rides along with the reply (pure additive fields).
+    turnId: raw.turnId || raw.turn_id || '',
+    trace: raw.trace && Array.isArray(raw.trace.steps) ? raw.trace : undefined,
   };
 }
 
@@ -2575,6 +2626,165 @@ async function scrollToBottom() {
   if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight;
 }
 
+// ============ 执行轨迹（思考 / 工具调用 / 文件读写） ============
+
+/** The conversation currently streaming, pinned to the selected agent. */
+const currentLiveTurn = computed<LiveTurnViewState | null>(() => {
+  const sid = currentSessionId.value;
+  if (!sid) return null;
+  const state = liveTurnsBySession.value[sid];
+  if (!state || state.agentId !== selectedAgentId.value) return null;
+  return state;
+});
+
+/** Markdown of the streaming answer, refreshed on a ~60ms throttle. */
+const streamingHtml = computed(() => (streamingText.value ? renderMsg(streamingText.value) : ''));
+
+function emptyLiveTrace(turnId: string): any {
+  return {
+    version: 1,
+    turnId,
+    status: 'running',
+    startedAt: Date.now(),
+    steps: [],
+    summary: {
+      stepCount: 0,
+      toolCallCount: 0,
+      errorCount: 0,
+      thinkingChars: 0,
+      filesRead: 0,
+      filesWritten: 0,
+    },
+  };
+}
+
+function liveStateFor(sessionId: string, agentId: string, turnId: string): LiveTurnViewState {
+  const existing = liveTurnsBySession.value[sessionId];
+  if (existing && existing.turnId === turnId && existing.agentId === agentId) return existing;
+  const created: LiveTurnViewState = {
+    turnId,
+    sessionId,
+    agentId,
+    text: '',
+    trace: emptyLiveTrace(turnId),
+    updatedAt: Date.now(),
+  };
+  liveTurnsBySession.value[sessionId] = created;
+  return created;
+}
+
+function currentTraceStep(trace: any, stepNumber: number): any {
+  const steps: any[] = Array.isArray(trace?.steps) ? trace.steps : (trace.steps = []);
+  let found = steps.find((item) => item?.step === stepNumber);
+  if (!found) {
+    found = { step: stepNumber, toolCalls: [] };
+    steps.push(found);
+    steps.sort((a, b) => Number(a.step) - Number(b.step));
+  }
+  if (!Array.isArray(found.toolCalls)) found.toolCalls = [];
+  return found;
+}
+
+/** Mirrors `buildTurnTraceSummary()` on the server so live and stored agree. */
+function refreshLiveSummary(trace: any): void {
+  const steps: any[] = Array.isArray(trace?.steps) ? trace.steps : [];
+  const readPaths = new Set<string>();
+  const writtenPaths = new Set<string>();
+  let toolCallCount = 0;
+  let errorCount = 0;
+  let thinkingChars = 0;
+  for (const step of steps) {
+    thinkingChars += String(step?.thinking || '').length;
+    for (const call of Array.isArray(step?.toolCalls) ? step.toolCalls : []) {
+      toolCallCount += 1;
+      if (call?.status === 'error' || call?.isError) errorCount += 1;
+      const files = Array.isArray(call?.presentation?.files) ? call.presentation.files : [];
+      for (const file of files) {
+        if (file?.op === 'read') readPaths.add(String(file.path));
+        if (file?.op === 'write' || file?.op === 'edit' || file?.op === 'delete') {
+          writtenPaths.add(String(file.path));
+        }
+      }
+    }
+  }
+  trace.summary = {
+    stepCount: steps.length,
+    toolCallCount,
+    errorCount,
+    thinkingChars,
+    filesRead: readPaths.size,
+    filesWritten: writtenPaths.size,
+  };
+}
+
+function scheduleStreamFlush(): void {
+  if (streamFlushTimer) return;
+  const delay = Math.max(0, 60 - (Date.now() - lastStreamFlushAt));
+  streamFlushTimer = setTimeout(() => {
+    streamFlushTimer = null;
+    lastStreamFlushAt = Date.now();
+    const turn = currentLiveTurn.value;
+    streamingText.value = turn ? turn.text : '';
+    if (stickToBottom) void scrollToBottom();
+  }, delay);
+}
+
+/** Drops a live card once its persisted message has taken over. */
+function handoffLiveTurn(sessionId: string, turnId?: string): void {
+  const state = liveTurnsBySession.value[sessionId];
+  if (!state) return;
+  if (turnId && state.turnId !== turnId) return;
+  state.handedOff = true;
+  delete liveTurnsBySession.value[sessionId];
+  const timer = liveFinishTimers[sessionId];
+  if (timer) {
+    clearTimeout(timer);
+    delete liveFinishTimers[sessionId];
+  }
+  if (sessionId === currentSessionId.value) streamingText.value = '';
+}
+
+function scheduleLiveTurnCleanup(sessionId: string, turnId: string): void {
+  const existing = liveFinishTimers[sessionId];
+  if (existing) clearTimeout(existing);
+  liveFinishTimers[sessionId] = setTimeout(() => {
+    delete liveFinishTimers[sessionId];
+    const state = liveTurnsBySession.value[sessionId];
+    // 1500ms is enough for the final `message` frame to arrive and take over;
+    // beyond that (e.g. an aborted turn with no reply) the card would be a ghost.
+    if (state && state.turnId === turnId) handoffLiveTurn(sessionId, turnId);
+  }, 1500);
+}
+
+/** Rebuilds the streaming card after a refresh or a session switch. */
+async function restoreLiveTrace(sessionId: string): Promise<void> {
+  const agentId = selectedAgentId.value;
+  if (!sessionId || !agentId) return;
+  try {
+    const res = await api.getSessionLiveTrace(sessionId, agentId);
+    if (sessionId !== currentSessionId.value || agentId !== selectedAgentId.value) return;
+    const live = res?.live;
+    if (!live || !live.turnId) return;
+    const state = liveStateFor(sessionId, agentId, String(live.turnId));
+    if (typeof live.text === 'string') state.text = live.text;
+    if (live.trace && Array.isArray(live.trace.steps)) state.trace = live.trace;
+    state.updatedAt = Number(live.updatedAt || Date.now());
+    if (sessionId === currentSessionId.value) {
+      streamingText.value = state.text;
+      if (stickToBottom) void scrollToBottom();
+    }
+  } catch {
+    // Recovery is best effort: a failure simply leaves the transcript as-is.
+  }
+}
+
+/** Sticky-bottom tracking: never yank the view while the reader scrolls back. */
+function onMsgListScroll(): void {
+  const box = msgBox.value;
+  if (!box) return;
+  stickToBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+}
+
 async function loadModels(preferredModel?: string) {
   if (!selectedAgentId.value) return;
   try {
@@ -2697,6 +2907,9 @@ async function loadMessages() {
     messages.value = (res.data || []).map((item: any) => normalizeChatMessage(item)).reverse();
     scrollToBottom();
     void loadSessionQueue();
+    // A turn may still be running: rehydrate its thinking/tool progress so a
+    // refresh (or a switch away and back) does not look frozen.
+    void restoreLiveTrace(requested);
   } catch {
     // The conversation may have been deleted on another tab or device. Re-read
     // the directory and drop the stale selection instead of showing an empty
@@ -3741,6 +3954,15 @@ watch(previewViewport, () => {
   }, 240);
 });
 
+// Switching conversations swaps which live card is on screen: adopt that
+// conversation's buffered text immediately instead of replaying a stale one.
+watch(currentSessionId, () => {
+  const turn = currentLiveTurn.value;
+  streamingText.value = turn ? turn.text : '';
+  stickToBottom = true;
+  if (turn) void scrollToBottom();
+});
+
 function reloadPreview() {
   pickedElement.value = null;
   hoveredElement.value = null;
@@ -3798,6 +4020,94 @@ onMounted(async () => {
   }
 
   unsubWs = onWsMessage((msg) => {
+    // ── 执行轨迹实时帧 ────────────────────────────────────────────────
+    // 仅跟踪当前选中智能体的会话；不同会话各自隔离（liveTurnsBySession）。
+    if (msg.type === 'turn_start') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      if (!sid) return;
+      const state = liveStateFor(sid, selectedAgentId.value, String(msg.turn_id || ''));
+      state.trace = emptyLiveTrace(state.turnId);
+      state.trace.model = msg.model || undefined;
+      state.trace.thinkingLevel = msg.thinking_level || undefined;
+      state.trace.startedAt = Number(msg.timestamp || Date.now());
+      state.trace.status = 'running';
+      state.text = '';
+      state.updatedAt = Date.now();
+      if (sid === currentSessionId.value) {
+        streamingText.value = '';
+        stickToBottom = true;
+        void scrollToBottom();
+      }
+      return;
+    }
+    if (msg.type === 'stream_delta') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      if (!sid) return;
+      const state = liveStateFor(sid, selectedAgentId.value, String(msg.turn_id || ''));
+      const delta = String(msg.delta || '');
+      if (!delta) return;
+      if (msg.channel === 'text') {
+        state.text += delta;
+        if (sid === currentSessionId.value) scheduleStreamFlush();
+      } else {
+        const step = currentTraceStep(state.trace, Number(msg.step || 1) || 1);
+        step.thinking = `${step.thinking || ''}${delta}`;
+        refreshLiveSummary(state.trace);
+        state.updatedAt = Date.now();
+        if (sid === currentSessionId.value && stickToBottom) void scrollToBottom();
+      }
+      return;
+    }
+    if (msg.type === 'tool_call_started' || msg.type === 'tool_call_finished') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      if (!sid) return;
+      const state = liveStateFor(sid, selectedAgentId.value, String(msg.turn_id || ''));
+      const step = currentTraceStep(state.trace, Number(msg.step || 1) || 1);
+      const callId = String(msg.tool_call_id || '');
+      const finished = msg.type === 'tool_call_finished';
+      const presentation = msg.presentation || { category: 'other', title: String(msg.tool_name || '工具调用') };
+      let item = step.toolCalls.find((call: any) => call.id === callId);
+      const now = Number(msg.timestamp || Date.now());
+      if (!item) {
+        item = {
+          id: callId,
+          step: step.step,
+          toolName: msg.tool_name || '',
+          status: msg.status || 'running',
+          startedAt: now,
+          presentation,
+        };
+        step.toolCalls.push(item);
+      } else {
+        item.status = msg.status || item.status;
+        item.presentation = presentation;
+        item.toolName = msg.tool_name || item.toolName;
+      }
+      if (finished) {
+        item.finishedAt = now;
+        item.durationMs = Number(msg.duration_ms || Math.max(0, now - Number(item.startedAt || now)));
+        item.isError = Boolean(msg.is_error);
+      }
+      refreshLiveSummary(state.trace);
+      state.updatedAt = now;
+      if (sid === currentSessionId.value && stickToBottom) void scrollToBottom();
+      return;
+    }
+    if (msg.type === 'turn_end') {
+      if (msg.agent_id !== selectedAgentId.value) return;
+      const sid = String(msg.session_id || '');
+      const state = sid ? liveTurnsBySession.value[sid] : null;
+      if (!state || (msg.turn_id && state.turnId !== msg.turn_id)) return;
+      state.trace.status = msg.status || 'completed';
+      state.trace.finishedAt = Number(msg.timestamp || Date.now());
+      if (typeof msg.duration_ms === 'number') state.trace.durationMs = msg.duration_ms;
+      scheduleLiveTurnCleanup(sid, state.turnId);
+      return;
+    }
+
     // Fired before the turn streams back: a draft send now knows which
     // conversation the backend minted for it.
     if (msg.type === 'session_resolved') {
@@ -3849,6 +4159,9 @@ onMounted(async () => {
         createdAt: msg.timestamp || msg.createdAt || Date.now(),
       });
       const incomingSession = String(msg.session_id || '');
+      // The persisted reply supersedes the streaming card: drop the live state in
+      // the same tick the message is appended, so no duplicate bubble flickers.
+      if (incoming.direction !== 'inbound') handoffLiveTurn(incomingSession, incoming.turnId || undefined);
       // Parallel sessions: a reply for another conversation must never leak into
       // this transcript. Just refresh that row's badge instead.
       if (incomingSession && incomingSession !== currentSessionId.value) {
@@ -3908,6 +4221,11 @@ onUnmounted(() => {
   detachVisualPicker();
   stopVoice();
   unsubWs?.();
+  // Streaming throttles/timers must not outlive the view.
+  if (streamFlushTimer) clearTimeout(streamFlushTimer);
+  streamFlushTimer = null;
+  for (const timer of Object.values(liveFinishTimers)) clearTimeout(timer);
+  liveFinishTimers = {};
 });
 </script>
 
@@ -4273,6 +4591,36 @@ onUnmounted(() => {
 .msg-bubble { max-width: 85%; min-width: 0; padding: 11px 14px; border-radius: 14px; font-size: 13.5px; line-height: 1.6; background: var(--bg-elevated); border: 1px solid var(--border-subtle); word-break: break-word; overflow-wrap: anywhere; }
 .msg-row.user .msg-bubble { background: var(--brand-grad); color: #fff; border-color: transparent; }
 .msg-row.user .msg-text { color: #fff; }
+/* Streaming assistant bubble: the trace panel is the primary content, so let it
+   breathe wider than a plain text bubble. */
+.msg-row--streaming .msg-bubble--streaming {
+  width: min(100%, 760px);
+  max-width: 92%;
+  border-color: var(--border-strong);
+}
+.msg-bubble--streaming .msg-text { margin-top: 2px; }
+.streaming-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.streaming-dots { display: inline-flex; gap: 3px; }
+.streaming-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--brand-2);
+  opacity: 0.35;
+  animation: streaming-blink 1.1s infinite ease-in-out;
+}
+.streaming-dots i:nth-child(2) { animation-delay: 0.18s; }
+.streaming-dots i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes streaming-blink {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
 .msg-text :deep(p) { margin: 0 0 6px; }
 .msg-text :deep(p:last-child) { margin-bottom: 0; }
 .msg-time { font-size: 11px; opacity: 0.72; margin-top: 6px; text-align: right; }

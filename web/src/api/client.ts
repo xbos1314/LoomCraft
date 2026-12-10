@@ -163,6 +163,25 @@ export const api = {
     apiRequest<any>(
       `/sessions/${encodeURIComponent(sessionId)}/queue?agent_id=${encodeURIComponent(agentId)}`,
     ),
+  /**
+   * In-progress execution trace of a conversation, for restoring the streaming
+   * card after a page refresh / session switch. `live` is null when idle.
+   */
+  getSessionLiveTrace: (sessionId: string, agentId: string) =>
+    apiRequest<{
+      live: {
+        turnId: string;
+        activeStep: number;
+        text: string;
+        model?: string;
+        thinkingLevel?: string;
+        startedAt?: number;
+        updatedAt?: number;
+        trace: any;
+      } | null;
+    }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/live-trace?agent_id=${encodeURIComponent(agentId)}`,
+    ),
 
   // Model Management
   modelsOverview: () => apiRequest<any>('/api/models/overview'),
