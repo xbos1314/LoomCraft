@@ -1032,11 +1032,12 @@ export async function handleProjectRemix(
     summary: created.summary,
   });
 
-  const remixSession = await resolveSession({
-    accountId: authCtx.accountId,
-    agentId: resolvedAgentId,
-    requested: '',
-  }).catch(() => null);
+  // 做同款独立开一条会话：复刻项目的改造需求不应混进智能体上次的对话，
+  // 也让前端能拿着 session_id 精准跳转（与「新建项目」保持一致）。
+  const remixSession =
+    (await createSessionRecord({ accountId: authCtx.accountId, agentId: resolvedAgentId }).catch(() => null)) ??
+    // 兜底：建会话失败时退回最近活跃会话，至少不丢派发。
+    (await resolveSession({ accountId: authCtx.accountId, agentId: resolvedAgentId, requested: '' }).catch(() => null));
   const remixSessionId = remixSession?.id || '';
   if (remixSessionId) await miniprogramDB.setProjectAgentSession(newAppId, remixSessionId);
   publishAgentActivity(authCtx.accountId, resolvedAgentId, 'thinking', { sessionId: remixSessionId || undefined });
@@ -1167,6 +1168,7 @@ export async function handleProjectRemix(
     app_id: newAppId,
     agent_id: resolvedAgentId,
     model: model || undefined,
+    session_id: remixSessionId,
     dispatched_mode: hasEditPrompt ? 'edit' : 'context',
   });
 }

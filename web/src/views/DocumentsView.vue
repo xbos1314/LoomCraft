@@ -573,6 +573,13 @@
         </div>
       </div>
     </div>
+
+    <!-- 提交中遮罩：等服务端建好项目与会话后再跳转 -->
+    <DispatchOverlay
+      :show="submittingGen"
+      title="正在提交智造任务"
+      description="服务端正在初始化项目目录、创建对应会话并把文档需求派发给智能体，完成后自动跳转到 AI 智造工坊。"
+    />
   </div>
 </template>
 
@@ -583,11 +590,13 @@ import { api } from '../api/client';
 import { buildPublicShareUrl, sessionStore, showToast } from '../stores/session';
 import { getProjectKindMeta, type ProjectKind } from '../utils/projectKinds';
 import SvgIcon from '../components/SvgIcon.vue';
+import DispatchOverlay from '../components/DispatchOverlay.vue';
+import { rememberLastSession } from '../utils/session-storage';
 import QrCodeSvg from '../components/QrCodeSvg.vue';
 
 const emit = defineEmits<{
   (e: 'navigate', tab: string): void;
-  (e: 'open-studio', payload: { agentId: string; model?: string }): void;
+  (e: 'open-studio', payload: { agentId: string; model?: string; sessionId?: string }): void;
 }>();
 
 const documents = ref<any[]>([]);
@@ -900,7 +909,7 @@ async function submitGenerateProject() {
     const basePrompt = `请基于文档《${activeDoc.value.fileName}》完成开发与构建`;
     const fullPrompt = extra ? `${basePrompt}。\n\n补充需求：\n${extra}` : basePrompt;
 
-    await api.createProject({
+    const created = await api.createProject({
       kind: genForm.value.kind,
       mode: 'ai',
       name: activeDoc.value.fileName.replace(/\.md$/i, ''),
@@ -910,10 +919,14 @@ async function submitGenerateProject() {
       prompt: fullPrompt,
     });
 
+    // 与项目管理中心一致：记住并透传服务端实际写入的会话，工坊才能精准接管。
+    const createdSessionId = String(created?.session_id || '').trim();
+    if (createdSessionId) rememberLastSession(agentId, createdSessionId);
+
     const kindLabel = getProjectKindMeta(genForm.value.kind).shortLabel;
     showGenModal.value = false;
     showToast(`已派发智能体开始智造${kindLabel}，正在跳转至 AI 智造工坊`, 'success');
-    emit('open-studio', { agentId, model });
+    emit('open-studio', { agentId, model, sessionId: createdSessionId });
   } catch (err: any) {
     showToast(err?.message || '提交智造任务失败', 'error');
   } finally {

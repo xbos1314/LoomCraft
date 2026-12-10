@@ -395,6 +395,8 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
     expect(newAppId).toMatch(/^mp_/);
     expect(newAppId).not.toBe(publicVoteAppId);
     expect(data.dispatched_mode).toBe('edit');
+    // 前端靠这个 session_id 精准跳转工坊，必须与真正写入的会话一致。
+    expect(String(data.session_id || '')).toMatch(/^sess_/);
 
     // Verify DB record is owned by visitor, unpublished, private, with remix provenance
     const cloned = (await miniprogramDB.getMiniprogramByAppId(newAppId))!;
@@ -430,6 +432,8 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
       pageSize: 10,
     });
     expect(msgs.data.some((m) => m.content.includes(newAppId))).toBe(true);
+    const handoff = msgs.data.find((m) => m.content.includes(newAppId));
+    expect(handoff?.sessionId).toBe(data.session_id);
 
     // Verify private project cannot be remixed by visitor
     const rPrivRemix = createMockRes();

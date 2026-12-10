@@ -483,6 +483,13 @@
         </div>
       </div>
     </div>
+
+    <!-- 提交中遮罩：等服务端真正建好项目与会话再跳转，避免落到错误会话 -->
+    <DispatchOverlay
+      :show="remixSubmitting"
+      title="正在复刻并创建会话"
+      description="服务端正在复制项目源码、初始化独立数据目录并创建对应会话，完成后会自动跳转到 AI 智造工坊并接管该会话。"
+    />
   </div>
 </template>
 
@@ -497,10 +504,11 @@ import {
 } from '../stores/session';
 import { getProjectKindMeta, isWideViewportKind } from '../utils/projectKinds';
 import SvgIcon from '../components/SvgIcon.vue';
+import DispatchOverlay from '../components/DispatchOverlay.vue';
 import QrCodeSvg from '../components/QrCodeSvg.vue';
 
 const emit = defineEmits<{
-  (e: 'open-studio', payload: { agentId: string; model?: string }): void;
+  (e: 'open-studio', payload: { agentId: string; model?: string; sessionId?: string }): void;
 }>();
 
 const canRemix = computed(() => hasPerm('project:create'));
@@ -930,6 +938,9 @@ async function submitRemix() {
     const newAppId = res?.app_id || res?.project?.appId || '';
     const targetAgentId = res?.agent_id || remixForm.value.agent_id || '';
     const targetModel = res?.model || remixForm.value.model || undefined;
+    // 服务端会随响应返回它实际写入的会话；带着它跳转，工坊才能精准接管，
+    // 否则工坊只能猜「该智能体的上次会话」，新会话尚未进入列表时会落空。
+    const targetSessionId = String(res?.session_id || '').trim();
     showToast(
       `已独立复刻项目（${newAppId}），正在进入智造工坊由智能体接手修改`,
       'success',
@@ -938,7 +949,7 @@ async function submitRemix() {
     activeItem.value = null;
     stageItem.value = null;
     stopLbPolling();
-    emit('open-studio', { agentId: targetAgentId, model: targetModel });
+    emit('open-studio', { agentId: targetAgentId, model: targetModel, sessionId: targetSessionId });
   } catch (err: any) {
     showToast(err?.message || '复刻失败，请稍后重试', 'error');
   } finally {

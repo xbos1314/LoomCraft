@@ -1306,9 +1306,9 @@ import SvgIcon from '../components/SvgIcon.vue';
 import QualityGateCard from '../components/QualityGateCard.vue';
 import ExecutionTracePanel from '../components/ExecutionTracePanel.vue';
 
-const props = defineProps<{ initialAgentId?: string; initialModel?: string }>();
+const props = defineProps<{ initialAgentId?: string; initialModel?: string; initialSessionId?: string }>();
 const emit = defineEmits<{
-  (e: 'session-change', payload: { agentId: string; model?: string }): void;
+  (e: 'session-change', payload: { agentId: string; model?: string; sessionId?: string }): void;
   (e: 'navigate', nav: string): void;
 }>();
 
@@ -3314,6 +3314,16 @@ async function switchAgentSession(preferredModel?: string) {
   await loadModels(preferredModel);
   if (seq !== sessionSwitchSeq) return;
 
+  // A task dispatched elsewhere (plaza remix / project center create) hands over the
+  // exact session it wrote to. Adopt it directly instead of guessing from the
+  // session list — the new session may not be indexed yet at this instant.
+  const pending = String(props.initialSessionId || '').trim();
+  if (pending) {
+    await enterSession(pending);
+    emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value, sessionId: pending });
+    return;
+  }
+
   // Nothing remembered (or it was deleted): stay in the draft conversation so the
   // user can just type. The session is created on the first send.
   const remembered = getLastSession(selectedAgentId.value);
@@ -3326,12 +3336,12 @@ async function switchAgentSession(preferredModel?: string) {
 
 async function onAgentChange() {
   await switchAgentSession();
-  emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value });
+  emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value, sessionId: currentSessionId.value });
 }
 
 watch(selectedModel, (val) => {
   if (selectedAgentId.value) {
-    emit('session-change', { agentId: selectedAgentId.value, model: val });
+    emit('session-change', { agentId: selectedAgentId.value, model: val, sessionId: currentSessionId.value });
   }
 });
 
@@ -3997,6 +4007,21 @@ watch(
         await loadModels(modelVal);
       }
     }
+  },
+);
+
+// 目标会话到达时（工坊已挂载的情况下）直接接管；若同时切换了智能体，
+// 交由上面的 agent watcher 内部的 switchAgentSession 统一处理，避免重复加载。
+watch(
+  () => props.initialSessionId,
+  async (sessionVal) => {
+    const target = String(sessionVal || '').trim();
+    if (!target) return;
+    if (!selectedAgentId.value) return;
+    if (props.initialAgentId && selectedAgentId.value !== props.initialAgentId) return;
+    if (currentSessionId.value === target) return;
+    await enterSession(target);
+    emit('session-change', { agentId: selectedAgentId.value, model: selectedModel.value, sessionId: target });
   },
 );
 

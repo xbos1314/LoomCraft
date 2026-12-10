@@ -1042,6 +1042,14 @@
         </div>
       </div>
     </div>
+    <!-- 提交中遮罩：等服务端建好项目与会话后再跳转，避免落到无关会话 -->
+    <DispatchOverlay
+      :show="showDispatchOverlay"
+      :title="revising ? '正在提交优化任务' : '正在创建作品与会话'"
+      :description="revising
+        ? '服务端正在校验项目、绑定会话并把优化需求派发给智能体，完成后自动跳转到 AI 智造工坊。'
+        : '服务端正在初始化项目目录并创建对应会话，完成后会自动跳转到 AI 智造工坊并接管该会话。'"
+    />
   </div>
 </template>
 
@@ -1054,9 +1062,10 @@ import { rememberLastSession } from '../utils/session-storage';
 import SvgIcon from '../components/SvgIcon.vue';
 import QualityGateCard from '../components/QualityGateCard.vue';
 import QrCodeSvg from '../components/QrCodeSvg.vue';
+import DispatchOverlay from '../components/DispatchOverlay.vue';
 
 const emit = defineEmits<{
-  (e: 'open-studio', payload: { agentId: string; model?: string }): void;
+  (e: 'open-studio', payload: { agentId: string; model?: string; sessionId?: string }): void;
 }>();
 
 const items = ref<any[]>([]);
@@ -1214,6 +1223,8 @@ const directoryUsers = ref<any[]>([]);
 
 const reviseTarget = ref<any>(null);
 const revising = ref(false);
+/** 仅在「派发智能体」链路上遮罩，模板直建不打扰用户 */
+const showDispatchOverlay = computed(() => (creating.value && createForm.value.mode === 'ai') || revising.value);
 const loadingReviseAgents = ref(false);
 const loadingReviseModels = ref(false);
 const reviseModels = ref<any[]>([]);
@@ -1607,7 +1618,7 @@ async function submitCreate() {
       rememberLastSession(agentId, String(created?.session_id || ''));
       showCreate.value = false;
       showToast('已派发智能体创建任务，正在跳转至 AI 智造工坊', 'success');
-      emit('open-studio', { agentId, model });
+      emit('open-studio', { agentId, model, sessionId: String(created?.session_id || '').trim() });
     } catch (err: any) {
       showToast(err?.message || '创建失败', 'error');
     } finally {
@@ -1819,7 +1830,7 @@ async function submitRevise() {
     rememberLastSession(agentId, String(revised?.session_id || ''));
     reviseTarget.value = null;
     showToast(`已派发智能体继续优化「${targetName}」，正在跳转至 AI 智造工坊`, 'success');
-    emit('open-studio', { agentId, model });
+    emit('open-studio', { agentId, model, sessionId: String(revised?.session_id || '').trim() });
   } catch (err: any) {
     showToast(err?.message || '提交优化任务失败', 'error');
   } finally {
