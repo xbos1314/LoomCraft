@@ -1013,25 +1013,31 @@ async function handleAuth(
     return;
   }
 
-  // Throttle before touching credentials so a locked client learns nothing
-  // about which usernames exist.
+  // Throttle state is read before the credentials are touched, so a wrong
+  // password learns nothing from it: a locked client gets exactly the 429 it
+  // would get from an unlocked one that exhausted its budget.
   //
   // Keys are the client IP and the (IP, username) pair — deliberately NOT the
   // username alone. A bare username counter would let anyone lock a known
   // account out of the platform by sending a few bad passwords from anywhere.
+  //
+  // A lock stops further *guesses*, not a correct password: it is read here but
+  // only enforced on failure, below. Answering 429 to everyone behind a quiet
+  // office NAT turned five typo'd passwords into an outage for that whole
+  // office, which is a cheaper denial of service than the stuffing this counter
+  // exists to stop.
   const clientIp = getClientIp(req);
   const throttleKeys = [`ip:${clientIp}`, `pair:${clientIp}|${username.toLowerCase()}`];
   const gate = getLoginThrottle(throttleKeys);
-  if (gate.locked) {
-    const retryAfter = Math.ceil(gate.retryAfterMs / 1000);
+  const replyThrottled = (retryAfterMs: number): void => {
+    const retryAfter = Math.ceil(retryAfterMs / 1000);
     res.setHeader("Retry-After", String(retryAfter));
     sendJson(res, 429, {
       error: `登录失败次数过多，请 ${Math.ceil(retryAfter / 60)} 分钟后再试`,
       code: "LOGIN_THROTTLED",
       retry_after: retryAfter,
     });
-    return;
-  }
+  };
 
   // The challenge gates every login, then the password is checked. A wrong
   // challenge is not counted as a failed login: it is not a password guess, and
@@ -1051,21 +1057,20 @@ async function handleAuth(
   const account = await authenticateUser(username, password);
 
   if (!account) {
+    // Already locked: answer 429 without charging another failure, so a client
+    // that keeps retrying cannot ratchet the window up to the 24h ceiling.
+    if (gate.locked) {
+      replyThrottled(gate.retryAfterMs);
+      return;
+    }
     const failure = recordLoginFailure(throttleKeys);
     if (failure.locked) {
-      const retryAfter = Math.ceil(failure.retryAfterMs / 1000);
-      res.setHeader("Retry-After", String(retryAfter));
-      sendJson(res, 429, {
-        error: `登录失败次数过多，请 ${Math.ceil(retryAfter / 60)} 分钟后再试`,
-        code: "LOGIN_THROTTLED",
-        retry_after: retryAfter,
-      });
+      replyThrottled(failure.retryAfterMs);
       return;
     }
     sendJson(res, 401, {
       error: "Invalid username or password",
       code: "INVALID_CREDENTIALS",
-      attempts_remaining: failure.remaining,
     });
     return;
   }

@@ -10,6 +10,7 @@ const KEYS = ['ip:10.0.0.1', 'pair:10.0.0.1|alice'];
 
 beforeAll(() => {
   process.env.LOOMCRAFT_LOGIN_MAX_FAILS = '5';
+  process.env.LOOMCRAFT_LOGIN_MAX_FAILS_IP = '5';
   process.env.LOOMCRAFT_LOGIN_LOCK_MS = '60000';
 });
 
@@ -103,5 +104,23 @@ describe('login throttle', () => {
     const during = recordLoginFailure(KEYS, t0 + 30_000);
     expect(during.locked).toBe(true);
     expect(getLoginThrottle(KEYS, t0 + 30_000).retryAfterMs).toBeGreaterThan(0);
+  });
+
+  it('gives the shared IP key more room than the pair key', () => {
+    // A single desk mistyping its password must not take the whole office
+    // offline, while the pair counter still caps that one account.
+    process.env.LOOMCRAFT_LOGIN_MAX_FAILS_IP = '20';
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        recordLoginFailure(['ip:10.0.0.7', `pair:10.0.0.7|desk-${i}`]);
+      }
+      expect(getLoginThrottle(['ip:10.0.0.7', 'pair:10.0.0.7|someone-else']).locked).toBe(false);
+
+      // Same address hammering one account still trips the tighter pair budget.
+      for (let i = 0; i < 5; i += 1) recordLoginFailure(['ip:10.0.0.7', 'pair:10.0.0.7|target']);
+      expect(getLoginThrottle(['ip:10.0.0.7', 'pair:10.0.0.7|target']).locked).toBe(true);
+    } finally {
+      process.env.LOOMCRAFT_LOGIN_MAX_FAILS_IP = '5';
+    }
   });
 });

@@ -18,6 +18,8 @@ export interface PendingChallenge {
   x: number;
   /** When this entry may be forgotten, in epoch milliseconds. */
   expiresAtMs: number;
+  /** Wrong solutions charged against this challenge so far. */
+  failures: number;
 }
 
 const consumed = new Map<string, number>();
@@ -53,7 +55,7 @@ export function rememberChallenge(
   now = Date.now(),
 ): void {
   sweep(now);
-  pending.set(nonce, { x, expiresAtMs });
+  pending.set(nonce, { x, expiresAtMs, failures: 0 });
   if (pending.size > MAX_PENDING) {
     for (const key of pending.keys()) {
       pending.delete(key);
@@ -86,6 +88,26 @@ export function isNonceConsumed(nonce: string): boolean {
 export function consumeNonce(nonce: string, expiresAtMs: number, now = Date.now()): void {
   sweep(now);
   consumed.set(nonce, expiresAtMs);
+}
+
+/**
+ * Charge one wrong solution against a challenge and report the guesses left.
+ *
+ * An unlimited supply of wrong answers turns the token into a free oracle: the
+ * answer never leaves the server, but nothing stops a client from sweeping the
+ * whole track on one challenge. Charging every failure — and spending the
+ * challenge once the budget runs out — is what makes a guess cost something.
+ */
+export function chargeChallengeFailure(nonce: string, budget: number, now = Date.now()): number {
+  const entry = pending.get(nonce);
+  if (!entry) return 0;
+  entry.failures += 1;
+  const remaining = Math.max(0, budget - entry.failures);
+  if (remaining === 0) {
+    pending.delete(nonce);
+    consumed.set(nonce, entry.expiresAtMs);
+  }
+  return remaining;
 }
 
 /** Test-only: drop replay state so cases do not leak into each other. */

@@ -324,11 +324,40 @@ export function getLoginCaptchaIssuePerMinute(): number {
   return 30;
 }
 
-/** Consecutive failures (per IP and per username) tolerated before the first lock. */
+/** Consecutive failures on one `(IP, username)` pair before the first lock. */
 export function getLoginMaxFails(): number {
   const raw = Number(process.env.LOOMCRAFT_LOGIN_MAX_FAILS);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 100) return Math.floor(raw);
   return 5;
+}
+
+/**
+ * Consecutive failures from one IP, across *all* usernames, before the first
+ * lock.
+ *
+ * Deliberately looser than the per-pair budget: this counter exists to stop a
+ * single host from spraying many usernames, not to punish a mistyped password.
+ * With the two budgets equal, five fat-fingered attempts by one person locked
+ * out everyone behind the same office NAT — a cheaper denial of service than the
+ * credential stuffing it was meant to stop, so the shared key gets more room.
+ */
+export function getLoginMaxFailsPerIp(): number {
+  const raw = Number(process.env.LOOMCRAFT_LOGIN_MAX_FAILS_IP);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 1000) return Math.floor(raw);
+  return 20;
+}
+
+/**
+ * Wrong-position submissions one challenge tolerates before it is burnt.
+ *
+ * A failed comparison used to leave the challenge untouched, which made the
+ * token a free oracle: the whole track could be swept on one challenge at no
+ * cost. The budget is what makes a guess cost something.
+ */
+export function getLoginCaptchaAttempts(): number {
+  const raw = Number(process.env.LOOMCRAFT_CAPTCHA_ATTEMPTS);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 20) return Math.floor(raw);
+  return 3;
 }
 
 /** Base lock duration in ms; doubles on each further failure, capped at 24h. */

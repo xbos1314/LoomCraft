@@ -1,4 +1,4 @@
-import { getLoginLockMs, getLoginMaxFails } from "../config/env.js";
+import { getLoginLockMs, getLoginMaxFails, getLoginMaxFailsPerIp } from "../config/env.js";
 
 /**
  * Consecutive-failure throttle for `POST /auth`.
@@ -49,6 +49,18 @@ function lockDurationFor(fails: number, maxFails: number): number {
 }
 
 /**
+ * Failure budget for one key.
+ *
+ * The `ip:` key counts every username seen from that address, so it is given
+ * more room than the `pair:` key: five typo'd passwords at one desk must not
+ * take a whole office offline. An address that sprays many accounts still trips
+ * the shared key, which is exactly what it is there for.
+ */
+function maxFailsForKey(key: string): number {
+  return key.startsWith("ip:") ? getLoginMaxFailsPerIp() : getLoginMaxFails();
+}
+
+/**
  * Idle window after which the failure count starts over.
  *
  * Without this, `fails` only ever grows: a locked client cannot reach the
@@ -80,12 +92,12 @@ export function getLoginThrottle(keys: string[], now = Date.now()): ThrottleStat
 
 export function recordLoginFailure(keys: string[], now = Date.now()): FailureResult {
   sweep(now);
-  const maxFails = getLoginMaxFails();
   const decayMs = decayWindowMs();
   let retryAfterMs = 0;
-  let worstFails = 0;
+  let remaining = Number.POSITIVE_INFINITY;
 
   for (const key of keys) {
+    const maxFails = maxFailsForKey(key);
     const bucket = buckets.get(key) ?? { fails: 0, lockedUntil: 0, lastAt: now };
     // Quiet for a full window: treat this as a new streak. A bucket that is
     // still locked has a recent `lastAt`, so it never resets mid-lock.
@@ -99,7 +111,9 @@ export function recordLoginFailure(keys: string[], now = Date.now()): FailureRes
       bucket.lockedUntil = now + lockDurationFor(bucket.fails, maxFails);
     }
     buckets.set(key, bucket);
-    worstFails = Math.max(worstFails, bucket.fails);
+    // Report the tightest budget of the two: that is the one that will lock
+    // this client first.
+    remaining = Math.min(remaining, Math.max(0, maxFails - bucket.fails));
     if (bucket.lockedUntil > now) {
       retryAfterMs = Math.max(retryAfterMs, bucket.lockedUntil - now);
     }
@@ -108,7 +122,7 @@ export function recordLoginFailure(keys: string[], now = Date.now()): FailureRes
   return {
     locked: retryAfterMs > 0,
     retryAfterMs,
-    remaining: Math.max(0, maxFails - worstFails),
+    remaining: Number.isFinite(remaining) ? remaining : 0,
   };
 }
 

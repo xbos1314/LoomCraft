@@ -1,12 +1,14 @@
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import {
+  getLoginCaptchaAttempts,
   getLoginCaptchaTtlSeconds,
   getLoginSliderTolerance,
   loadLoomCraftEnv,
 } from "../config/env.js";
 import { getCaptchaSecret, safeEqual } from "./captcha-secret.js";
 import {
+  chargeChallengeFailure,
   consumeNonce,
   dropChallenge,
   getChallenge,
@@ -530,7 +532,11 @@ function trajectoryLooksReal(points: unknown, duration: unknown, finalX: number)
  * Verify a submitted slider solution.
  *
  * A pass consumes the nonce immediately, before the password is compared, so
- * one solve cannot be replayed across many guesses.
+ * one solve cannot be replayed across many guesses. A wrong position is charged
+ * against the challenge instead: without that, the token would be a free oracle
+ * — the answer stays on the server, but nothing would stop a client from
+ * sweeping the whole track on a single challenge. Once the budget runs out the
+ * challenge is spent, so the client has to fetch a new one.
  */
 export function verifySliderCaptcha(raw: unknown, now = Date.now()): SliderResult {
   if (raw === undefined || raw === null || raw === "") {
@@ -578,13 +584,21 @@ export function verifySliderCaptcha(raw: unknown, now = Date.now()): SliderResul
     return { ok: false, reason: "malformed" };
   }
   if (Math.abs(solution.x - challenge.x) > getLoginSliderTolerance()) {
-    return { ok: false, reason: "invalid" };
+    const left = chargeChallengeFailure(payload.n, getLoginCaptchaAttempts(), now);
+    // Out of budget: the challenge is spent, so tell the client to start over
+    // rather than let it keep guessing.
+    return { ok: false, reason: left > 0 ? "invalid" : "expired" };
   }
 
   if (!trajectoryLooksReal(solution.points, solution.duration, solution.x)) {
     logger.warn(
       `Login slider rejected a drag that did not look human (x=${round2(solution.x)} target=${challenge.x})`,
     );
+    // The position already matched, so this challenge is worth nothing either
+    // way — burn it. Otherwise `trajectory` would confirm a correct guess and
+    // hand a script the answer for free.
+    dropChallenge(payload.n);
+    consumeNonce(payload.n, payload.e * 1000, now);
     return { ok: false, reason: "trajectory" };
   }
 

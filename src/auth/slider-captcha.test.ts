@@ -1,5 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { getLoginCaptchaAttempts } from '../config/env.js';
 import { __resetNonceStoreForTests, dropChallenge, getChallenge } from './nonce-store.js';
 import {
   issueSliderChallenge,
@@ -387,5 +388,45 @@ describe('slider captcha verification', () => {
     });
     // A near-miss must not burn the challenge: the user gets to try again.
     expect(verifySliderCaptcha(solutionFor(challenge))).toEqual({ ok: true });
+  });
+
+  it('burns the challenge once the wrong-position budget runs out', () => {
+    const challenge = issueSliderChallenge();
+    const target = targetOf(challenge.token);
+    // Well outside the tolerance window, and still inside the track.
+    const wrong = target > 50 ? target - 10 : target + 10;
+    const budget = getLoginCaptchaAttempts();
+
+    for (let i = 0; i < budget - 1; i += 1) {
+      expect(verifySliderCaptcha(solutionFor(challenge, { x: wrong }))).toEqual({
+        ok: false,
+        reason: 'invalid',
+      });
+    }
+    // The last guess spends the challenge rather than inviting another try.
+    expect(verifySliderCaptcha(solutionFor(challenge, { x: wrong }))).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
+    // A swept token is worth nothing: the real answer no longer works either.
+    // (Built by hand — `solutionFor` looks the answer up, and it is gone now.)
+    expect(verifySliderCaptcha(encode({ token: challenge.token, ...drag(target) }))).toEqual({
+      ok: false,
+      reason: 'replayed',
+    });
+  });
+
+  it('burns the challenge when the position matched but the drag did not', () => {
+    const challenge = issueSliderChallenge();
+    const target = targetOf(challenge.token);
+    expect(
+      verifySliderCaptcha(encode({ token: challenge.token, ...drag(target, { duration: 5 }) })),
+    ).toEqual({ ok: false, reason: 'trajectory' });
+    // `trajectory` implies the position was right, so the challenge must not be
+    // reusable — otherwise the error itself tells a script it guessed correctly.
+    expect(verifySliderCaptcha(encode({ token: challenge.token, ...drag(target) }))).toEqual({
+      ok: false,
+      reason: 'replayed',
+    });
   });
 });
