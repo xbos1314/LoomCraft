@@ -349,6 +349,30 @@ location / {
 
 前置代理时还应注意：**上游端口不要直接对公网放行**。若 `http://<公网IP>:9888` 可直连，攻击者既能绕过 TLS 明文传密码，也能伪造 `X-Real-IP` / `X-Forwarded-For` 绕过限流。请用安全组或防火墙只允许代理访问该端口。
 
+### 压缩与缓存
+
+nginx 的 `gzip_types` 默认只含 `text/html`，不加配置时 HTML 会被压缩、JS/CSS 不会。实测主包 `web/dist/assets/index-*.js` 为 822 KB，gzip 后 258 KB（−69%），CSS 从 154 KB 到 24 KB（−84%）。在 `http` 段或站点 `server` 段加上：
+
+```nginx
+gzip on;
+gzip_vary on;          # 让 CDN 按 Accept-Encoding 分版本缓存
+gzip_proxied any;      # 默认 off 时，带 Via 头的回源请求不压缩
+gzip_comp_level 6;
+gzip_min_length 1024;
+gzip_types text/plain text/css application/json application/javascript
+           text/xml application/xml application/xml+rss text/javascript
+           application/wasm image/svg+xml;
+```
+
+`gzip_proxied` 与 `gzip_vary` 是一对：前者决定要不要压回源响应，后者决定缓存能否区分两种编码。只配第一个而不配 `Vary`，中间的 CDN 可能把 gzip 版本发给不支持压缩的客户端。
+
+验证：
+
+```bash
+curl -sI -H "Accept-Encoding: gzip" https://<域名>/web/assets/<hash>.js | grep -i content-encoding
+# 期望输出 content-encoding: gzip
+```
+
 ### 启用 TLS（推荐）
 
 凭证加密依赖浏览器的安全上下文，而安全上下文只认 HTTPS 与 loopback。所以局域网 IP 访问想要加密，就得给反代配上证书。
