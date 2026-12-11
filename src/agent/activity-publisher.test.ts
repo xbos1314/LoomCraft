@@ -11,6 +11,7 @@ import {
   publishAgentActivity,
 } from './activity-publisher.js';
 import { handleProjectCreate } from '../http/project-handlers.js';
+import { createSession } from '../session/session-service.js';
 
 function createMockReq(body?: unknown, method = 'POST'): http.IncomingMessage {
   const payload = body !== undefined ? JSON.stringify(body) : '';
@@ -79,12 +80,20 @@ describe('Agent Session Busy Check & Project Create Guard', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
-  it('tracks live running state and blocks handleProjectCreate with HTTP 409 while session is busy', async () => {
-    expect(isAgentSessionBusy(accountId, agentId)).toBe(false);
-
+  it('never blocks a brand-new conversation; only a reused busy one is guarded', async () => {
+    // Agent-wide activity (no session id) is an overview signal: it says the
+    // agent is doing something somewhere, not that a *specific* conversation is
+    // occupied, so it must not make a fresh conversation un-dispatchable.
     publishAgentActivity(accountId, agentId, 'tool', { toolName: 'loomcraft_miniprogram' });
     expect(isAgentSessionBusy(accountId, agentId)).toBe(true);
-    expect(getAgentSessionActivity(accountId, agentId)?.label).toContain('loomcraft_miniprogram');
+    expect(isAgentSessionBusy(accountId, agentId, 'sess_brand_new')).toBe(false);
+
+    // A conversation that is really running only blocks itself.
+    const session = await createSession({ accountId, agentId });
+    publishAgentActivity(accountId, agentId, 'thinking', { sessionId: session.id });
+    expect(isAgentSessionBusy(accountId, agentId, session.id)).toBe(true);
+    expect(getAgentSessionActivity(accountId, agentId, session.id)?.label).toBe('正在思考');
+    expect(isAgentSessionBusy(accountId, agentId, 'sess_brand_new')).toBe(false);
 
     const blockedRes = createMockRes();
     await handleProjectCreate(
@@ -96,6 +105,7 @@ describe('Agent Session Busy Check & Project Create Guard', () => {
         agent_id: agentId,
         model: 'minimax/MiniMax-M4',
         prompt: '请基于策划案创建一个流畅的星际躲避小游戏',
+        session_id: session.id,
       }),
       { accountId, username: 'busy_tester' },
     );
@@ -104,7 +114,7 @@ describe('Agent Session Busy Check & Project Create Guard', () => {
     expect(blockedRes.getJson().code).toBe(4091);
     expect(blockedRes.getJson().error).toContain('正在工作中');
 
-    publishAgentActivity(accountId, agentId, 'succeeded');
-    expect(isAgentSessionBusy(accountId, agentId)).toBe(false);
+    publishAgentActivity(accountId, agentId, 'succeeded', { sessionId: session.id });
+    expect(isAgentSessionBusy(accountId, agentId, session.id)).toBe(false);
   });
 });

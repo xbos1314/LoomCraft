@@ -343,9 +343,9 @@
             <div v-if="isCreateAgentBusy" class="create-busy-alert">
               <SvgIcon name="alert-triangle" :size="16" />
               <div>
-                <strong>所选智能体会话正在工作中，暂不可提交创作</strong>
+                <strong>所选会话正在工作中，暂不可提交创作</strong>
                 <p>
-                  当前正在执行「{{ createBusyLabel }}」。为避免冲突或打断进行中的任务，请等待其完成或切换其他空闲智能体后再提交。
+                  该会话正在执行「{{ createBusyLabel }}」。为避免冲突或打断进行中的任务，请等待其完成、换一个空闲会话，或改选「新会话」后提交。
                 </p>
               </div>
             </div>
@@ -1000,9 +1000,9 @@
           <div v-if="isReviseAgentBusy" class="create-busy-alert">
             <SvgIcon name="alert-triangle" :size="16" />
             <div>
-              <strong>所选智能体会话正在工作中，暂不可提交优化</strong>
+              <strong>所选会话正在工作中，暂不可提交优化</strong>
               <p>
-                当前正在执行「{{ reviseBusyLabel }}」。为避免冲突或打断进行中的任务，请等待其完成或切换其他空闲智能体后再提交。
+                该会话正在执行「{{ reviseBusyLabel }}」。为避免冲突或打断进行中的任务，请等待其完成、换一个空闲会话，或改选「新会话」后提交。
               </p>
             </div>
           </div>
@@ -1054,9 +1054,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { api, sessionList } from '../api/client';
+import { computed, onMounted, ref } from 'vue';
+import { api } from '../api/client';
 import { appendAuthTokenToUrl, buildPublicShareUrl, hasPerm, sessionStore, showToast } from '../stores/session';
+import { useDispatchSession } from '../utils/dispatch-session';
 import { ALL_PROJECT_KINDS, getProjectKindMeta, type ProjectKind } from '../utils/projectKinds';
 import { rememberLastSession } from '../utils/session-storage';
 import SvgIcon from '../components/SvgIcon.vue';
@@ -1151,8 +1152,6 @@ const availableAgents = ref<any[]>([]);
 const loadingCreateAgents = ref(false);
 const loadingCreateModels = ref(false);
 const createModels = ref<any[]>([]);
-const createServerBusy = ref(false);
-const createServerBusyLabel = ref('');
 const createForm = ref({
   kind: 'miniapp' as ProjectKind,
   mode: 'ai' as 'template' | 'ai',
@@ -1171,42 +1170,28 @@ const createForm = ref({
   dataset_file_name: '',
 });
 
-const liveCreateActivity = computed(() => {
-  const agentId = createForm.value.agent_id;
-  const sessionId = createForm.value.session_id;
-  if (!agentId) return null;
-  return (
-    sessionStore.activeActivities.find(
-      (a) =>
-        a.agent_id === agentId &&
-        (sessionId === '__new__' ? false : (!a.session_id || a.session_id === sessionId)),
-    ) || null
-  );
+/**
+ * 派发目标（智能体 + 会话）的忙碌判定统一走 useDispatchSession：
+ * 新会话必定可用，只有复用已有会话才需要等它空闲。
+ */
+const {
+  sessions: createSessions,
+  loadingSessions: loadingCreateSessions,
+  isBusy: isCreateAgentBusy,
+  busyLabel: createBusyLabel,
+  loadSessions: loadCreateSessions,
+  refreshBusy: refreshCreateBusy,
+  ensureIdle: ensureCreateIdle,
+  reset: resetCreateDispatch,
+} = useDispatchSession({
+  agentId: computed(() => createForm.value.agent_id),
+  sessionId: computed({
+    get: () => createForm.value.session_id,
+    set: (value: string) => {
+      createForm.value.session_id = value;
+    },
+  }),
 });
-watch(liveCreateActivity, (val, prev) => {
-  if (val?.status === 'running') {
-    createServerBusy.value = true;
-    createServerBusyLabel.value = val.label || '正在处理任务';
-  } else if (prev?.status === 'running' && !val) {
-    createServerBusy.value = false;
-    createServerBusyLabel.value = '';
-  }
-});
-const createSessions = ref<any[]>([]);
-const loadingCreateSessions = ref(false);
-const selectedCreateSession = computed(
-  () => createSessions.value.find((s) => s.id === createForm.value.session_id) || null,
-);
-const isCreateAgentBusy = computed(() => {
-  if (!createForm.value.agent_id) return false;
-  // A brand-new conversation cannot be busy; only reuse can collide.
-  if (createForm.value.session_id === '__new__') return false;
-  if (selectedCreateSession.value) return Boolean(selectedCreateSession.value.busy);
-  return liveCreateActivity.value?.status === 'running' || createServerBusy.value;
-});
-const createBusyLabel = computed(
-  () => liveCreateActivity.value?.label || createServerBusyLabel.value || '正在处理任务',
-);
 
 const detail = ref<any>(null);
 const deletingAppId = ref('');
@@ -1228,8 +1213,6 @@ const showDispatchOverlay = computed(() => (creating.value && createForm.value.m
 const loadingReviseAgents = ref(false);
 const loadingReviseModels = ref(false);
 const reviseModels = ref<any[]>([]);
-const reviseServerBusy = ref(false);
-const reviseServerBusyLabel = ref('');
 const reviseForm = ref({
   agent_id: '',
   model: '',
@@ -1237,37 +1220,26 @@ const reviseForm = ref({
   prompt: '',
   notes: '',
 });
-const reviseSessions = ref<any[]>([]);
-const loadingReviseSessions = ref(false);
 const reviseSessionBound = ref(false);
 
-const liveReviseActivity = computed(() => {
-  const agentId = reviseForm.value.agent_id;
-  const sessionId = reviseForm.value.session_id;
-  if (!agentId) return null;
-  return (
-    sessionStore.activeActivities.find(
-      (a) =>
-        a.agent_id === agentId &&
-        (sessionId === '__new__' ? false : (!a.session_id || a.session_id === sessionId)),
-    ) || null
-  );
+const {
+  sessions: reviseSessions,
+  loadingSessions: loadingReviseSessions,
+  isBusy: isReviseAgentBusy,
+  busyLabel: reviseBusyLabel,
+  loadSessions: loadReviseSessionList,
+  refreshBusy: refreshReviseBusy,
+  ensureIdle: ensureReviseIdle,
+  reset: resetReviseDispatch,
+} = useDispatchSession({
+  agentId: computed(() => reviseForm.value.agent_id),
+  sessionId: computed({
+    get: () => reviseForm.value.session_id,
+    set: (value: string) => {
+      reviseForm.value.session_id = value;
+    },
+  }),
 });
-watch(liveReviseActivity, (val, prev) => {
-  if (val?.status === 'running') {
-    reviseServerBusy.value = true;
-    reviseServerBusyLabel.value = val.label || '正在处理任务';
-  } else if (prev?.status === 'running' && !val) {
-    reviseServerBusy.value = false;
-    reviseServerBusyLabel.value = '';
-  }
-});
-const isReviseAgentBusy = computed(
-  () => liveReviseActivity.value?.status === 'running' || reviseServerBusy.value,
-);
-const reviseBusyLabel = computed(
-  () => liveReviseActivity.value?.label || reviseServerBusyLabel.value || '正在处理任务',
-);
 
 function canEditProject(p: any): boolean {
   if (!p) return false;
@@ -1383,8 +1355,6 @@ function handleJump() {
 async function loadCreateAgentModels(agentId: string) {
   createModels.value = [];
   createForm.value.model = '';
-  createServerBusy.value = false;
-  createServerBusyLabel.value = '';
   if (!agentId) return;
   loadingCreateModels.value = true;
   try {
@@ -1398,8 +1368,8 @@ async function loadCreateAgentModels(agentId: string) {
     } else if (list.length > 0) {
       createForm.value.model = list[0].model;
     }
-    createServerBusy.value = Boolean(res?.session?.busy);
-    createServerBusyLabel.value = String(res?.session?.activity?.label || '');
+    // 忙碌状态按「所选会话」判定，不在这里消费智能体级 busy：
+    // 新会话永远可派发，agent 级状态只用于给默认智能体排序。
   } catch (err: any) {
     showToast(err?.message || '加载可用模型失败', 'error');
   } finally {
@@ -1474,24 +1444,6 @@ async function onCreateModeChange() {
   }
 }
 
-async function loadCreateSessions(agentId: string) {
-  createSessions.value = [];
-  if (!agentId) return;
-  loadingCreateSessions.value = true;
-  try {
-    const res = await api.sessions(agentId, 'active');
-    if (createForm.value.agent_id !== agentId) return;
-    createSessions.value = sessionList(res);
-    const stillExists = createForm.value.session_id === '__new__'
-      || createSessions.value.some((s: any) => s.id === createForm.value.session_id);
-    if (!stillExists) createForm.value.session_id = '__new__';
-  } catch {
-    createSessions.value = [];
-  } finally {
-    loadingCreateSessions.value = false;
-  }
-}
-
 async function onCreateAgentChange() {
   createForm.value.session_id = '__new__';
   await Promise.all([
@@ -1501,19 +1453,7 @@ async function onCreateAgentChange() {
 }
 
 async function onCreateSessionChange() {
-  const sessionId = createForm.value.session_id;
-  if (!sessionId || sessionId === '__new__') {
-    createServerBusy.value = false;
-    createServerBusyLabel.value = '';
-    return;
-  }
-  try {
-    const res = await api.agentModels(createForm.value.agent_id, sessionId);
-    createServerBusy.value = Boolean(res?.session?.busy);
-    createServerBusyLabel.value = String(res?.session?.activity?.label || '');
-  } catch {
-    // ignore
-  }
+  await refreshCreateBusy();
 }
 
 async function openCreate(kind: ProjectKind) {
@@ -1533,8 +1473,7 @@ async function openCreate(kind: ProjectKind) {
     dataset_file_name: '',
   };
   createModels.value = [];
-  createServerBusy.value = false;
-  createServerBusyLabel.value = '';
+  resetCreateDispatch();
   showCreate.value = true;
   await initCreateAgentsAndModels();
 }
@@ -1585,28 +1524,15 @@ async function submitCreate() {
     }
 
     const targetSessionId = createForm.value.session_id || '__new__';
-    if (targetSessionId !== '__new__') {
-      const wsBusy = sessionStore.activeActivities.find(
-        (a) => a.agent_id === agentId && a.status === 'running' && a.session_id === targetSessionId,
-      );
-      if (wsBusy) {
-        showToast(`所选会话正在工作中（${wsBusy.label || '正在处理任务'}），暂不可提交创作`, 'error');
-        return;
-      }
+    // 新会话永远可派发；只有复用已有会话才需要确认它空闲。
+    const blocked = await ensureCreateIdle();
+    if (blocked) {
+      showToast(blocked, 'error');
+      return;
     }
 
     creating.value = true;
     try {
-      if (targetSessionId !== '__new__') {
-        const liveCheck = await api.agentModels(agentId, targetSessionId);
-        if (liveCheck?.session?.busy) {
-          createServerBusy.value = true;
-          createServerBusyLabel.value = String(liveCheck?.session?.activity?.label || '正在处理任务');
-          showToast(`所选会话正在工作中（${createServerBusyLabel.value}），暂不可提交创作`, 'error');
-          return;
-        }
-      }
-
       const created = await api.createProject({
         ...createForm.value,
         agent_id: agentId,
@@ -1647,8 +1573,6 @@ async function submitCreate() {
 async function loadReviseAgentModels(agentId: string) {
   reviseModels.value = [];
   reviseForm.value.model = '';
-  reviseServerBusy.value = false;
-  reviseServerBusyLabel.value = '';
   if (!agentId) return;
   loadingReviseModels.value = true;
   try {
@@ -1662,8 +1586,7 @@ async function loadReviseAgentModels(agentId: string) {
     } else if (list.length > 0) {
       reviseForm.value.model = list[0].model;
     }
-    reviseServerBusy.value = Boolean(res?.session?.busy);
-    reviseServerBusyLabel.value = String(res?.session?.activity?.label || '');
+    // 忙碌状态按「所选会话」判定，见 useDispatchSession。
   } catch (err: any) {
     showToast(err?.message || '加载可用模型失败', 'error');
   } finally {
@@ -1684,8 +1607,7 @@ async function openReviseModal(project: any) {
   reviseSessions.value = [];
   reviseSessionBound.value = false;
   reviseModels.value = [];
-  reviseServerBusy.value = false;
-  reviseServerBusyLabel.value = '';
+  resetReviseDispatch();
 
   loadingReviseAgents.value = true;
   try {
@@ -1731,28 +1653,15 @@ function closeReviseModal() {
   reviseTarget.value = null;
 }
 
+/**
+ * 改版默认绑回项目最近使用的会话，因此需要额外记住「当前选择是否就是那个会话」，
+ * 用于在界面上标注「该项目最近使用的会话」。
+ */
 async function loadReviseSessions(agentId: string, preferredSessionId = '') {
-  reviseSessions.value = [];
   reviseSessionBound.value = false;
-  if (!agentId) return;
-  loadingReviseSessions.value = true;
-  try {
-    const res = await api.sessions(agentId, 'active');
-    if (reviseForm.value.agent_id !== agentId) return;
-    reviseSessions.value = sessionList(res);
-    const bound = String(preferredSessionId || '');
-    const match = bound ? reviseSessions.value.find((s: any) => s.id === bound) : null;
-    if (match) {
-      reviseForm.value.session_id = match.id;
-      reviseSessionBound.value = true;
-    } else if (!reviseSessions.value.some((s: any) => s.id === reviseForm.value.session_id)) {
-      reviseForm.value.session_id = '__new__';
-    }
-  } catch {
-    reviseSessions.value = [];
-  } finally {
-    loadingReviseSessions.value = false;
-  }
+  await loadReviseSessionList(agentId, preferredSessionId);
+  const bound = String(preferredSessionId || '').trim();
+  reviseSessionBound.value = Boolean(bound) && reviseForm.value.session_id === bound;
 }
 
 async function onReviseAgentChange() {
@@ -1765,15 +1674,7 @@ async function onReviseAgentChange() {
 
 async function onReviseSessionChange() {
   reviseSessionBound.value = false;
-  const sessionId = reviseForm.value.session_id;
-  if (!sessionId || sessionId === '__new__') return;
-  try {
-    const res = await api.agentModels(reviseForm.value.agent_id, sessionId);
-    reviseServerBusy.value = Boolean(res?.session?.busy);
-    reviseServerBusyLabel.value = String(res?.session?.activity?.label || '');
-  } catch {
-    // ignore
-  }
+  await refreshReviseBusy();
 }
 
 async function submitRevise() {
@@ -1797,28 +1698,15 @@ async function submitRevise() {
   }
 
   const targetSessionId = reviseForm.value.session_id || '__new__';
-  if (targetSessionId !== '__new__') {
-    const wsBusy = sessionStore.activeActivities.find(
-      (a) => a.agent_id === agentId && a.status === 'running' && a.session_id === targetSessionId,
-    );
-    if (wsBusy) {
-      showToast(`所选会话正在工作中（${wsBusy.label || '正在处理任务'}），暂不可提交优化`, 'error');
-      return;
-    }
+  // 新会话永远可派发；只有复用已有会话才需要确认它空闲。
+  const blocked = await ensureReviseIdle();
+  if (blocked) {
+    showToast(blocked, 'error');
+    return;
   }
 
   revising.value = true;
   try {
-    if (targetSessionId !== '__new__') {
-      const liveCheck = await api.agentModels(agentId, targetSessionId);
-      if (liveCheck?.session?.busy) {
-        reviseServerBusy.value = true;
-        reviseServerBusyLabel.value = String(liveCheck?.session?.activity?.label || '正在处理任务');
-        showToast(`所选会话正在工作中（${reviseServerBusyLabel.value}），暂不可提交优化`, 'error');
-        return;
-      }
-    }
-
     const targetName = reviseTarget.value.name;
     const revised = await api.reviseProject(reviseTarget.value.appId, {
       prompt,

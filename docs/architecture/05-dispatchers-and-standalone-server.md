@@ -68,7 +68,7 @@ await getAgentEngine().runTurn({
 
 | 调度器 | `source` | 差量 |
 |---|---|---|
-| `src/miniprogram/dispatcher.ts` | `project` | 创建/修改/复刻项目；忙碌时返回 409，避免并发建两个项目 |
+| `src/miniprogram/dispatcher.ts` | `project` | 创建/修改/复刻项目；按会话判忙——新会话永远可派发，复用已有会话时才在该会话忙碌时返回 409 |
 | `src/document/dispatcher.ts` | `document` | 提示词要求用 `loomcraft_document.read_content` / `write_content` 改正文，而不是让模型直接改文件 |
 | `src/memo/dispatcher.ts` | `memo` | 提示词要求先 `loomcraft_memo.transcribe` 拿转写文本，再 `update` 写回整理结果 |
 

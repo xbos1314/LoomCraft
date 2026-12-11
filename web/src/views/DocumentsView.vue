@@ -500,7 +500,7 @@
                 :class="isGenAgentBusy ? 'badge-amber' : 'badge-green'"
               >
                 <SvgIcon :name="isGenAgentBusy ? 'activity' : 'check-circle'" :size="11" />
-                <span>{{ isGenAgentBusy ? `会话工作中：${genBusyLabel}` : '会话空闲，可提交' }}</span>
+                <span>{{ isGenAgentBusy ? `所选会话工作中：${genBusyLabel}` : '所选会话空闲，可提交' }}</span>
               </span>
             </div>
             <select
@@ -539,6 +539,27 @@
           </div>
 
           <div class="field">
+            <div class="gen-field-label-row">
+              <label>执行会话 <span class="req-star">*</span></label>
+              <span v-if="genForm.session_id === '__new__'" class="badge badge-cyan">全新上下文</span>
+            </div>
+            <select
+              v-model="genForm.session_id"
+              class="select"
+              :disabled="!genForm.agent_id || loadingGenSessions || submittingGen"
+              @change="onGenSessionChange"
+            >
+              <option value="__new__">＋ 新会话（默认，独立上下文）</option>
+              <option v-for="s in genSessions" :key="s.id" :value="s.id">
+                {{ s.title || '未命名会话' }} · {{ s.message_count }} 条{{ s.busy ? ' · 处理中' : '' }}
+              </option>
+            </select>
+            <div class="gen-field-hint">
+              选「新会话」让本次智造从零上下文开始，无论智能体是否在别处忙碌都立即可用；选已有会话则复用它的历史与记忆。
+            </div>
+          </div>
+
+          <div class="field">
             <label>需求补齐 <span class="opt-tag">（可选）</span></label>
             <textarea
               v-model="genForm.extraPrompt"
@@ -552,9 +573,9 @@
           <div v-if="isGenAgentBusy" class="gen-busy-alert">
             <SvgIcon name="alert-triangle" :size="16" />
             <div>
-              <strong>当前智能体会话正在工作中，暂不可提交创作</strong>
+              <strong>所选会话正在工作中，暂不可提交创作</strong>
               <p>
-                所选智能体正在执行「{{ genBusyLabel }}」。为避免冲突或打断正在进行中的任务，请等待其完成或切换其他空闲智能体后再提交。
+                该会话正在执行「{{ genBusyLabel }}」。为避免冲突或打断进行中的任务，请等待其完成、换一个空闲会话，或改选「新会话」后提交。
               </p>
             </div>
           </div>
@@ -584,10 +605,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { marked } from 'marked';
 import { api } from '../api/client';
 import { buildPublicShareUrl, sessionStore, showToast } from '../stores/session';
+import { useDispatchSession } from '../utils/dispatch-session';
 import { getProjectKindMeta, type ProjectKind } from '../utils/projectKinds';
 import SvgIcon from '../components/SvgIcon.vue';
 import DispatchOverlay from '../components/DispatchOverlay.vue';
@@ -623,40 +645,41 @@ const loadingGenAgents = ref(false);
 const loadingGenModels = ref(false);
 const submittingGen = ref(false);
 const genModels = ref<any[]>([]);
-const genServerBusy = ref(false);
-const genServerBusyLabel = ref('');
 const genForm = ref<{
   kind: ProjectKind;
   agent_id: string;
+  session_id: string;
   model: string;
   extraPrompt: string;
 }>({
   kind: 'miniapp',
   agent_id: '',
+  session_id: '__new__',
   model: '',
   extraPrompt: '',
 });
 
-const liveGenActivity = computed(() =>
-  genForm.value.agent_id
-    ? sessionStore.activeActivities.find((a) => a.agent_id === genForm.value.agent_id) || null
-    : null,
-);
-watch(liveGenActivity, (val, prev) => {
-  if (val?.status === 'running') {
-    genServerBusy.value = true;
-    genServerBusyLabel.value = val.label || '正在处理任务';
-  } else if (prev?.status === 'running' && !val) {
-    genServerBusy.value = false;
-    genServerBusyLabel.value = '';
-  }
+/**
+ * 与项目管理中心同一套派发口径：新会话必定可用，只有复用已有会话才判断空闲。
+ */
+const {
+  sessions: genSessions,
+  loadingSessions: loadingGenSessions,
+  isBusy: isGenAgentBusy,
+  busyLabel: genBusyLabel,
+  loadSessions: loadGenSessions,
+  refreshBusy: refreshGenBusy,
+  ensureIdle: ensureGenIdle,
+  reset: resetGenDispatch,
+} = useDispatchSession({
+  agentId: computed(() => genForm.value.agent_id),
+  sessionId: computed({
+    get: () => genForm.value.session_id,
+    set: (value: string) => {
+      genForm.value.session_id = value;
+    },
+  }),
 });
-const isGenAgentBusy = computed(
-  () => liveGenActivity.value?.status === 'running' || genServerBusy.value,
-);
-const genBusyLabel = computed(
-  () => liveGenActivity.value?.label || genServerBusyLabel.value || '正在处理任务',
-);
 
 const showDocShare = ref(false);
 const savingDocShare = ref(false);
@@ -804,8 +827,6 @@ async function saveDoc() {
 async function loadGenAgentModels(agentId: string) {
   genModels.value = [];
   genForm.value.model = '';
-  genServerBusy.value = false;
-  genServerBusyLabel.value = '';
   if (!agentId) return;
   loadingGenModels.value = true;
   try {
@@ -819,8 +840,7 @@ async function loadGenAgentModels(agentId: string) {
     } else if (list.length > 0) {
       genForm.value.model = list[0].model;
     }
-    genServerBusy.value = Boolean(res?.session?.busy);
-    genServerBusyLabel.value = String(res?.session?.activity?.label || '');
+    // 忙碌状态按「所选会话」判定，不消费智能体级 busy。
   } catch (err: any) {
     showToast(err?.message || '加载可用模型失败', 'error');
   } finally {
@@ -833,12 +853,12 @@ async function openGenerateModal(kind: ProjectKind) {
   genForm.value = {
     kind,
     agent_id: '',
+    session_id: '__new__',
     model: '',
     extraPrompt: '',
   };
   genModels.value = [];
-  genServerBusy.value = false;
-  genServerBusyLabel.value = '';
+  resetGenDispatch();
   showGenModal.value = true;
 
   loadingGenAgents.value = true;
@@ -860,7 +880,10 @@ async function openGenerateModal(kind: ProjectKind) {
   }
 
   if (genForm.value.agent_id) {
-    await loadGenAgentModels(genForm.value.agent_id);
+    await Promise.all([
+      loadGenAgentModels(genForm.value.agent_id),
+      loadGenSessions(genForm.value.agent_id),
+    ]);
   }
 }
 
@@ -870,7 +893,15 @@ function closeGenerateModal() {
 }
 
 async function onGenAgentChange() {
-  await loadGenAgentModels(genForm.value.agent_id);
+  genForm.value.session_id = '__new__';
+  await Promise.all([
+    loadGenAgentModels(genForm.value.agent_id),
+    loadGenSessions(genForm.value.agent_id),
+  ]);
+}
+
+async function onGenSessionChange() {
+  await refreshGenBusy();
 }
 
 async function submitGenerateProject() {
@@ -886,24 +917,15 @@ async function submitGenerateProject() {
     return;
   }
 
-  // 1. Live client WebSocket activity check
-  const wsBusy = sessionStore.activeActivities.find((a) => a.agent_id === agentId && a.status === 'running');
-  if (wsBusy) {
-    showToast(`所选智能体会话正在工作中（${wsBusy.label || '正在处理任务'}），暂不可提交创作`, 'error');
+  // 新会话永远可派发；只有复用已有会话才需要确认它空闲。
+  const blocked = await ensureGenIdle();
+  if (blocked) {
+    showToast(blocked, 'error');
     return;
   }
 
   submittingGen.value = true;
   try {
-    // 2. Authoritative live server check before saving/submitting
-    const liveCheck = await api.agentModels(agentId);
-    if (liveCheck?.session?.busy) {
-      genServerBusy.value = true;
-      genServerBusyLabel.value = String(liveCheck?.session?.activity?.label || '正在处理任务');
-      showToast(`所选智能体会话正在工作中（${genServerBusyLabel.value}），暂不可提交创作`, 'error');
-      return;
-    }
-
     await saveDoc();
     const extra = genForm.value.extraPrompt.trim();
     const basePrompt = `请基于文档《${activeDoc.value.fileName}》完成开发与构建`;
@@ -915,6 +937,7 @@ async function submitGenerateProject() {
       name: activeDoc.value.fileName.replace(/\.md$/i, ''),
       document_id: activeDoc.value.id,
       agent_id: agentId,
+      session_id: genForm.value.session_id || '__new__',
       model,
       prompt: fullPrompt,
     });

@@ -2329,11 +2329,11 @@ const composerPlaceholder = computed(() => {
 const currentActivity = computed(() => {
   // A draft conversation has nothing in flight: never inherit another session's signal.
   if (!currentSessionId.value) return null;
+  // Strictly session-scoped: an agent-wide signal (no session id) says nothing
+  // about which conversation is running, so it must not light up this one.
   return (
     sessionStore.activeActivities.find(
-      (a) =>
-        a.agent_id === selectedAgentId.value &&
-        (!a.session_id || a.session_id === currentSessionId.value),
+      (a) => a.agent_id === selectedAgentId.value && a.session_id === currentSessionId.value,
     ) || null
   );
 });

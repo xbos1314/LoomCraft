@@ -95,10 +95,9 @@ class AgentActivityPublisher {
     if (!accountId || !resolvedAgentId) return null;
     const resolvedSession = String(sessionId || '').trim();
     if (resolvedSession) {
-      const payload =
-        this.latest.get(activityKey(accountId, resolvedAgentId, resolvedSession)) ||
-        // Legacy agent-wide signals still describe every conversation of the agent.
-        this.latest.get(`${accountId}:${resolvedAgentId}`);
+      // Strictly session-scoped: an agent-wide signal says nothing about which
+      // conversation is running, so it must not leak into a specific one.
+      const payload = this.latest.get(activityKey(accountId, resolvedAgentId, resolvedSession));
       return payload ? { ...payload } : null;
     }
     const prefix = agentKeyPrefix(accountId, resolvedAgentId);
@@ -110,12 +109,15 @@ class AgentActivityPublisher {
     return { ...candidates[0][1] };
   }
 
+  /**
+   * Busy check. With a session id only that conversation counts: a brand-new
+   * conversation can never be busy, and an agent-wide signal cannot tell us
+   * which conversation it belongs to, so it must not block a specific one.
+   */
   isRunning(accountId: string, agentId: string, sessionId?: string): boolean {
     const resolvedSession = String(sessionId || '').trim();
     if (resolvedSession) {
-      const own = this.latest.get(activityKey(accountId, agentId, resolvedSession));
-      if (own?.status === 'running') return true;
-      return this.latest.get(`${accountId}:${agentId}`)?.status === 'running';
+      return this.latest.get(activityKey(accountId, agentId, resolvedSession))?.status === 'running';
     }
     const prefix = agentKeyPrefix(accountId, agentId);
     return [...this.latest.entries()].some(

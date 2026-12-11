@@ -59,7 +59,7 @@ export interface AgentEngine {
 ### 1.3 Inbox 与并发
 
 - 每个 `(accountId, agentId)` 一个 `SessionRuntimeState`：互斥锁 + `AbortController` 注册表。
-- `source === 'project'` 的创建请求保持忙碌即拒绝（`isBusy()` → 409），避免同一智能体并发生成两个项目。
+- `source === 'project'` 的派发按**会话**判定，而不是按智能体：新建会话永远可派发（它不与任何在跑的任务共享上下文），只有复用已有会话时才在该会话忙碌时拒绝（409 / `4091`）。agent 级活动（没有 `session_id` 的信号）只作概览用途，不参与派发拦截。
 - 普通聊天在忙碌时按配置返回忙碌提示或排入 Inbox。
 - `stop_agent` 直接触发 `abort()`，正在跑的 LLM 流与工具执行一起中断。
 
