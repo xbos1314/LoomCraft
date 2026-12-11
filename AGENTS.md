@@ -53,6 +53,14 @@ launchctl bootout gui/$(id -u)/ai.loomcraft.server                              
 - 模型 API Key 只经 `LOOMCRAFT_MASTER_KEY` 派生的 AES-256-GCM 加密后存入 `platform.db`，不落明文、不进日志。
 - 改 `LOOMCRAFT_TOKEN_SECRET` 会让所有已登录会话立即失效；改 `LOOMCRAFT_MASTER_KEY` 会使已加密的模型 Key 无法解密，需在「模型管理」重新录入。
 
+## 数据库
+
+- 引擎是 Node 内置 `node:sqlite`（`DatabaseSync`），要求 **Node >= 22.5**。`src/db/sqlite.ts` 适配层对外提供 sql.js 风格的 `run(sql, params)` / `exec(sql, params)`，查询代码不必感知底层引擎。
+- **不要再引入「导出整库 + 覆盖写文件」的落盘方式**（旧 `saveDb()` 的写法）。它让单次写入代价随库大小线性增长、同步写阻塞事件循环，且覆盖过程没有原子替换——进程在写入途中被杀会留下半截文件，下次启动直接 `database disk image is malformed`。现在每次 `run` 直接进 WAL，写完即持久。
+- 库是 **WAL 模式**：`*.db` 与同目录的 `*.db-wal` / `*.db-shm` 是一组，备份或迁移必须一起处理（停服务后整目录拷贝，或 `sqlite3 <db> ".backup <out>"` 在线备份）。只拷 `.db` 会丢掉尚未 checkpoint 的事务。
+- 多进程可以直接读写库（例如用 `sqlite3` 排查数据），**不再要求先停服务**；但绕过服务端的写入不会触发校验与审计，仅限排查用途，业务写入仍走对应模块的函数。
+- 批量写（几十条以上）用适配层的 `db.transaction(fn)` 包一层，否则每条都是独立事务、各付一次 fsync。参数绑定不接受 `undefined` / `boolean` / `NaN`：适配层已归一化为 `null` / `0|1`，直接调底层 API 时需自行处理。
+
 ## 数据目录
 
 | 内容 | 路径 |
