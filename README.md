@@ -1,7 +1,7 @@
 # LoomCraft（织机智造）
 
 <p>
-  <img src="docs/assets/badge-node.svg" alt="node >= 22" />
+  <img src="docs/assets/badge-node.svg" alt="node >= 22.5" />
   <img src="docs/assets/badge-tests.svg" alt="457 tests passing" />
   <img src="docs/assets/badge-kinds.svg" alt="6 deliverable categories" />
   <img src="docs/assets/badge-license.svg" alt="MIT" />
@@ -11,7 +11,7 @@
 
 LoomCraft 是一个可独立运行的多用户 AI 智能体智造平台：`node dist/standalone.js` 一个进程就是完整服务——HTTP API、WebSocket 实时对话、Web 控制台、六大品类作品沙箱引擎、文档知识库、云文件交付中心与 RBAC 治理体系，不依赖外部宿主或插件框架。
 
-> 运行开销：冷启动 **0.70s**，常驻内存 **约 240MB**（sql.js 整库驻留）。单次交付平均 **184s**、**约 19.8 万输入 token**。
+> 运行开销：冷启动 **0.70s**。单次交付平均 **184s**、**约 19.8 万输入 token**。
 
 ---
 
@@ -106,7 +106,7 @@ sqlite3 ~/.loomcraft/messages.db \
 
 ## 环境要求
 
-- **Node.js** >= 22（推荐 24 LTS）
+- **Node.js** >= 22.5（`node:sqlite` 自 22.5 起提供；推荐 24 LTS）
 - **可选外部工具**：
   - `ffmpeg`（视频封面提取与宣传视频合成）
   - Chrome / Chromium（作品封面截图与视频导出，可用 `CHROME_BIN` 指定）
@@ -425,6 +425,8 @@ LOOMCRAFT_CAPTCHA_MODE=off
 ```
 
 > 模型 API Key 经 AES-256-GCM（HKDF 派生密钥）加密后存入 `platform.db`，明文永不落库、永不写日志。
+>
+> 各库为 SQLite WAL 模式：同目录下的 `*.db-wal` / `*.db-shm` 属于数据库本体，备份或迁移时需与 `.db` 一起处理（停服务后整目录拷贝，或 `sqlite3 <db> ".backup <out>"` 在线备份）。
 
 ---
 

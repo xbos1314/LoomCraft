@@ -1,9 +1,8 @@
-import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
-import fs from 'fs';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import path from 'path';
 import { randomUUID } from 'crypto';
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 // ============ Types ============
 
@@ -58,23 +57,10 @@ const DB_PATH = path.join(DB_DIR, 'files.db');
 
 // ============ Initialize Database ============
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
 
-  const SQL = await initSqlJs();
-
-  // Ensure directory exists
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
-  // Load existing database or create new one
-  if (fs.existsSync(DB_PATH)) {
-    const buffer = fs.readFileSync(DB_PATH);
-    db = new SQL.Database(buffer);
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(DB_PATH);
 
   // Create table
   db.run(`
@@ -114,16 +100,9 @@ async function initDb(): Promise<SqlJsDatabase> {
 
 // ============ Save Database ============
 
-function saveDb(): void {
-  if (!db) return;
-  const data = db.export();
-  const buffer = Buffer.from(data);
-  fs.writeFileSync(DB_PATH, buffer);
-}
-
 // ============ Helper ============
 
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -132,7 +111,7 @@ function escapeSqlLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
-function resolveUniqueFileName(database: SqlJsDatabase, accountId: string, fileName: string): string {
+function resolveUniqueFileName(database: SqlDatabase, accountId: string, fileName: string): string {
   const ext = path.extname(fileName);
   const baseName = ext ? fileName.slice(0, -ext.length) : fileName;
   const escapedBaseName = escapeSqlLike(baseName);
@@ -199,8 +178,6 @@ export async function createFileRecord(params: CreateFileRecordParams): Promise<
       params.agentId ?? null,
       now,
     ]);
-
-    saveDb();
 
     return {
       id,
@@ -341,7 +318,6 @@ export async function getFileRecordByFileId(fileId: string): Promise<FileRecord 
 export async function deleteFileRecord(id: string): Promise<boolean> {
   return withDb((database) => {
     database.exec('DELETE FROM files WHERE id = ?', [id]);
-    saveDb();
     return true;
   });
 }
@@ -352,7 +328,6 @@ export async function deleteFileRecord(id: string): Promise<boolean> {
 export async function deleteFileRecordByFileId(fileId: string): Promise<boolean> {
   return withDb((database) => {
     database.exec('DELETE FROM files WHERE file_id = ?', [fileId]);
-    saveDb();
     return true;
   });
 }
@@ -389,7 +364,6 @@ export async function deleteAllFileRecords(accountId: string, agentId?: string):
     } else {
       database.exec('DELETE FROM files WHERE account_id = ?', [accountId]);
     }
-    saveDb();
 
     return fileIds;
   });

@@ -72,8 +72,8 @@ description: |
 23. **修改小程序名称 / 简介 / 描述时，必须使用 `action=update_profile`**，详见下方「修改名称与简介」章节。
     禁止用 `action=create` 代替——`create` 会新建一个项目而不会改动原项目。
 24. **禁止直接用 `sqlite3` 等命令行修改平台侧的项目数据库**（`${LOOMCRAFT_DATA_DIR:-~/.loomcraft}/miniprogram/projects.db`）。
-    服务以 sql.js **内存态**持有该库，直接改文件会在服务下次写库时被内存副本覆盖回滚，
-    表现为「改了没生效、甚至改回旧值」。改名称/简介一律走 `update_profile` 或 HTTP `PATCH /api/miniprogram/{appId}/profile`。
+    库是 WAL 模式，命令行写入本身能落盘，但会绕过服务端的字段校验、时间戳与审计留痕，
+    表现为「改了没生效、字段不合法、或没有操作记录」。改名称/简介一律走 `update_profile` 或 HTTP `PATCH /api/miniprogram/{appId}/profile`。
 
 ## 修改名称与简介（专用方法）
 

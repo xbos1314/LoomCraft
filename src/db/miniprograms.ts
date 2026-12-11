@@ -1,5 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,7 +12,7 @@ import { logger } from '../util/logger.js';
 const DB_DIR = path.join(resolveLoomCraftDataDir(), 'miniprogram');
 const DB_PATH = path.join(DB_DIR, 'projects.db');
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 export type ProjectKind = 'miniapp' | 'minigame' | 'dashboard' | 'slides' | 'scene3d' | 'promo';
 export type MiniprogramStatus = 'creating' | 'ready' | 'failed' | 'archived';
@@ -212,7 +211,7 @@ export interface UpdateMiniprogramTaskParams {
   errorMessage?: string;
 }
 
-function tryAlter(database: SqlJsDatabase, sql: string): void {
+function tryAlter(database: SqlDatabase, sql: string): void {
   try {
     database.run(sql);
   } catch {
@@ -220,19 +219,10 @@ function tryAlter(database: SqlJsDatabase, sql: string): void {
   }
 }
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
 
-  const SQL = await initSqlJs();
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
-  if (fs.existsSync(DB_PATH)) {
-    db = new SQL.Database(fs.readFileSync(DB_PATH));
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(DB_PATH);
 
   db.run(`
     CREATE TABLE IF NOT EXISTS miniprograms (
@@ -380,7 +370,6 @@ async function initDb(): Promise<SqlJsDatabase> {
   `);
   applyExistingMinigameMigration(db);
   applyProjectPathReconciliation(db);
-  saveDb();
   return db;
 }
 
@@ -395,7 +384,7 @@ async function initDb(): Promise<SqlJsDatabase> {
  * read access to the worker's own entry file (`ERR_ACCESS_DENIED`) or makes the
  * `spawn` fail with ENOENT because the recorded cwd is gone.
  */
-export function applyProjectPathReconciliation(database: SqlJsDatabase): void {
+export function applyProjectPathReconciliation(database: SqlDatabase): void {
   const projectRoot = path.join(resolveLoomCraftDataDir(), 'miniprogram');
   const result = database.exec('SELECT app_id, root_dir, app_dir, data_dir, dist_dir, sqlite_path FROM miniprograms');
   const rows = result[0]?.values ?? [];
@@ -439,8 +428,7 @@ export function applyProjectPathReconciliation(database: SqlJsDatabase): void {
   }
 }
 
-
-function applyExistingMinigameMigration(database: SqlJsDatabase): void {
+function applyExistingMinigameMigration(database: SqlDatabase): void {
   const migrationId = '2026_12_migrate_existing_minigames_v1';
   const check = database.exec(`SELECT id FROM miniprogram_migrations WHERE id = ?`, [migrationId]);
   if (check.length > 0 && check[0].values.length > 0) {
@@ -519,18 +507,13 @@ function applyExistingMinigameMigration(database: SqlJsDatabase): void {
   database.run(`INSERT INTO miniprogram_migrations (id, applied_at) VALUES (?, ?)`, [migrationId, now]);
 }
 
-function hasColumn(database: SqlJsDatabase, table: string, column: string): boolean {
+function hasColumn(database: SqlDatabase, table: string, column: string): boolean {
   const res = database.exec(`PRAGMA table_info(${table})`);
   if (res.length === 0) return false;
   return res[0].values.some((row) => String(row[1]) === column);
 }
 
-function saveDb(): void {
-  if (!db) return;
-  fs.writeFileSync(DB_PATH, Buffer.from(db.export()));
-}
-
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -581,7 +564,6 @@ export async function createMiniprogram(params: CreateMiniprogramParams): Promis
       now,
       now,
     ]);
-    saveDb();
     return {
       id,
       appId: params.appId,
@@ -710,7 +692,6 @@ export async function updateMiniprogram(appId: string, updates: UpdateMiniprogra
     if (updates.templateName !== undefined) { setClause.push('template_name = ?'); values.push(updates.templateName); }
     values.push(appId);
     database.run(`UPDATE miniprograms SET ${setClause.join(', ')} WHERE app_id = ?`, values);
-    saveDb();
     const res = database.exec(`SELECT * FROM miniprograms WHERE app_id = ?`, [appId]);
     if (res.length === 0 || res[0].values.length === 0) return null;
     return rowToMiniprogram(res[0].columns, res[0].values[0]);
@@ -720,7 +701,6 @@ export async function updateMiniprogram(appId: string, updates: UpdateMiniprogra
 export async function incrementMiniprogramViewCount(appId: string): Promise<void> {
   await withDb((database) => {
     database.run(`UPDATE miniprograms SET view_count = view_count + 1 WHERE app_id = ?`, [appId]);
-    saveDb();
   });
 }
 
@@ -736,7 +716,6 @@ export async function deleteMiniprogram(appId: string): Promise<boolean> {
     database.run(`DELETE FROM minigame_scores WHERE app_id = ?`, [appId]);
     database.run(`DELETE FROM minigame_saves WHERE app_id = ?`, [appId]);
     database.run(`DELETE FROM miniprograms WHERE app_id = ?`, [appId]);
-    saveDb();
     return true;
   });
 }
@@ -765,7 +744,6 @@ export async function createMiniprogramTask(params: CreateMiniprogramTaskParams)
       now,
       now,
     ]);
-    saveDb();
     return {
       id,
       appId: params.appId ?? null,
@@ -798,12 +776,11 @@ export async function updateMiniprogramTask(taskId: string, updates: UpdateMinip
     if (updates.errorMessage !== undefined) { setClause.push('error_message = ?'); values.push(updates.errorMessage); }
     values.push(taskId);
     database.run(`UPDATE miniprogram_tasks SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     return getMiniprogramTaskByIdSync(database, taskId);
   });
 }
 
-function getMiniprogramTaskByIdSync(database: SqlJsDatabase, taskId: string): MiniprogramTask | null {
+function getMiniprogramTaskByIdSync(database: SqlDatabase, taskId: string): MiniprogramTask | null {
   const result = database.exec(`SELECT * FROM miniprogram_tasks WHERE id = ?`, [taskId]);
   if (result.length === 0 || result[0].values.length === 0) return null;
   return rowToTask(result[0].columns, result[0].values[0]);
@@ -851,7 +828,6 @@ export async function createMiniprogramRevision(params: Omit<MiniprogramRevision
       INSERT INTO miniprogram_revisions (id, app_id, account_id, agent_id, version, change_summary, prompt_snapshot, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `, [id, params.appId, params.accountId, params.agentId, params.version, params.changeSummary, params.promptSnapshot, params.createdAt]);
-    saveDb();
     return { id, ...params };
   });
 }
@@ -913,7 +889,6 @@ export async function createMiniprogramRelease(params: {
         now,
       ],
     );
-    saveDb();
     return {
       id,
       appId: params.appId,
@@ -973,7 +948,6 @@ export async function updateMiniprogramRelease(
     if (updates.reviewNote !== undefined) { setClause.push('review_note = ?'); values.push(updates.reviewNote); }
     values.push(releaseId);
     database.run(`UPDATE miniprogram_releases SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     const res = database.exec(`SELECT * FROM miniprogram_releases WHERE id = ?`, [releaseId]);
     if (res.length === 0 || res[0].values.length === 0) return null;
     return rowToRelease(res[0].columns, res[0].values[0]);
@@ -1012,7 +986,6 @@ export async function submitMinigameScore(params: {
           params.playerId,
         ],
       );
-      saveDb();
       return {
         ...prev,
         playerName: params.playerName || prev.playerName,
@@ -1039,7 +1012,6 @@ export async function submitMinigameScore(params: {
         now,
       ],
     );
-    saveDb();
     return {
       id,
       appId: params.appId,
@@ -1081,7 +1053,6 @@ export async function saveMinigameCloudData(params: {
        ON CONFLICT(app_id, player_id, slot) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
       [params.appId, params.playerId, slot, JSON.stringify(params.payload || {}), now],
     );
-    saveDb();
     return {
       appId: params.appId,
       playerId: params.playerId,
@@ -1241,7 +1212,6 @@ export async function detachProjectsFromSession(accountId: string, sessionId: st
       target,
     ]);
     const changed = Number(database.exec('SELECT changes()')[0]?.values[0]?.[0] ?? 0);
-    saveDb();
     return changed;
   });
 }
@@ -1255,6 +1225,5 @@ export async function setProjectAgentSession(appId: string, sessionId: string): 
       Date.now(),
       target,
     ]);
-    saveDb();
   });
 }

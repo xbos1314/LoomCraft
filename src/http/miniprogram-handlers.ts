@@ -511,8 +511,8 @@ export async function handleMiniprogramDelete(
 /**
  * 更新小程序的名称 / 简介 / 描述。
  *
- * 走服务进程内的 miniprogramDB（sql.js 内存库），由 saveDb() 统一落盘，
- * 不会出现「直接改数据库文件、结果被内存副本覆盖回滚」的问题。
+ * 走服务进程内的 miniprogramDB（SQLite，WAL 模式），写入即刻落盘且与其它进程
+ * 可见，不会出现「直接改数据库文件、结果被内存副本覆盖回滚」的问题。
  */
 export async function handleMiniprogramUpdateProfile(
   res: http.ServerResponse,

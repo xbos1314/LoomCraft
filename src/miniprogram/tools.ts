@@ -537,8 +537,8 @@ async function handleUpdate(params: MiniprogramToolParams): Promise<any> {
  *   `action=create` 与 `action=update` 仅一字之差，智能体极易误用。
  *   本方法只认 app_id + name/summary/description，语义单一，不会误建新项目。
  *
- * 写入路径走服务进程内的 miniprogramDB（sql.js 内存库），
- * 由 saveDb() 统一落盘，因此不会出现「改了文件却被内存副本覆盖回滚」的问题。
+ * 写入路径走服务进程内的 miniprogramDB（SQLite，WAL 模式），写入即刻落盘，
+ * 因此不会出现「改了文件却被内存副本覆盖回滚」的问题。
  */
 async function handleUpdateProfile(params: MiniprogramToolParams): Promise<any> {
   const { accountId } = requireAccountContext(params);

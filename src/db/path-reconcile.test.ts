@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 
 import { applyProjectPathReconciliation } from './miniprograms.js';
 import { normalizeDocumentName, reconcileDocumentPaths } from './documents.js';
@@ -16,13 +16,11 @@ import { normalizeDocumentName, reconcileDocumentPaths } from './documents.js';
 describe('project path reconciliation', () => {
   let dataDir = '';
   let previousDataDir: string | undefined;
-  let SQL: Awaited<ReturnType<typeof initSqlJs>>;
 
   beforeAll(async () => {
     previousDataDir = process.env.LOOMCRAFT_DATA_DIR;
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-reconcile-'));
     process.env.LOOMCRAFT_DATA_DIR = dataDir;
-    SQL = await initSqlJs();
   });
 
   afterAll(() => {
@@ -34,8 +32,8 @@ describe('project path reconciliation', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function createProjectsDb(): SqlJsDatabase {
-    const db = new SQL.Database();
+  function createProjectsDb(): SqlDatabase {
+    const db = openDatabase(':memory:');
     db.run(`CREATE TABLE miniprograms (
       app_id TEXT PRIMARY KEY,
       root_dir TEXT NOT NULL,
@@ -47,7 +45,7 @@ describe('project path reconciliation', () => {
     return db;
   }
 
-  function readRow(db: SqlJsDatabase, appId: string) {
+  function readRow(db: SqlDatabase, appId: string) {
     const result = db.exec(
       'SELECT root_dir, app_dir, data_dir, dist_dir, sqlite_path FROM miniprograms WHERE app_id = ?',
       [appId],
@@ -133,14 +131,12 @@ describe('project path reconciliation', () => {
 describe('document path reconciliation', () => {
   let dataDir = '';
   let previousDataDir: string | undefined;
-  let SQL: Awaited<ReturnType<typeof initSqlJs>>;
   const accountId = 'chatclaw_reconcile_test';
 
   beforeAll(async () => {
     previousDataDir = process.env.LOOMCRAFT_DATA_DIR;
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-doc-reconcile-'));
     process.env.LOOMCRAFT_DATA_DIR = dataDir;
-    SQL = await initSqlJs();
     fs.mkdirSync(path.join(dataDir, 'documents', accountId), { recursive: true });
   });
 
@@ -153,13 +149,13 @@ describe('document path reconciliation', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function createDocumentsDb(): SqlJsDatabase {
-    const db = new SQL.Database();
+  function createDocumentsDb(): SqlDatabase {
+    const db = openDatabase(':memory:');
     db.run('CREATE TABLE documents (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, file_path TEXT NOT NULL DEFAULT "")');
     return db;
   }
 
-  function filePathOf(db: SqlJsDatabase, id: string): string {
+  function filePathOf(db: SqlDatabase, id: string): string {
     const result = db.exec('SELECT file_path FROM documents WHERE id = ?', [id]);
     return String(result[0]?.values[0]?.[0] ?? '');
   }

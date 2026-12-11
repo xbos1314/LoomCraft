@@ -45,7 +45,9 @@
 | `sessions.db` | 中频 | 会话目录需要在"清空消息"时独立操作，而事件日志在文件系统里 |
 | 业务库（files/documents/memos/projects） | 中低频，结构差异大 | 各自的 schema 演进互不牵连 |
 
-所有库统一走 `sql.js`（WASM SQLite），写操作后整库导出落盘；启动时按 `CREATE TABLE IF NOT EXISTS` 幂等迁移，不引入外部迁移框架。
+所有库统一走 Node 内置的 `node:sqlite`（WAL 模式，`synchronous = NORMAL`，`busy_timeout = 5s`），写入即提交、崩溃由 WAL 保证原子；启动时按 `CREATE TABLE IF NOT EXISTS` 幂等迁移，不引入外部迁移框架。
+
+数据层通过 `src/db/sqlite.ts` 适配：对外暴露 sql.js 风格的 `run(sql, params)` / `exec(sql, params)`（返回 `{ columns, values }`），内部是 `DatabaseSync`。这样查询代码不必跟着引擎重写，也便于把 `exec` 的空结果行为、参数归一化（`undefined`/`boolean`/`NaN`）固定在适配层里。
 
 ### 2.1 `messages` 表增量列（执行轨迹）
 

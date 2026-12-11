@@ -1,6 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
-import fs from 'node:fs';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +12,7 @@ import type { TurnExecutionTrace } from '../engine/types.js';
 const DB_DIR = resolveLoomCraftDataDir();
 const DB_PATH = path.join(DB_DIR, 'messages.db');
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 // ============ 辅助函数 ============
 
@@ -172,23 +170,10 @@ export interface UpdateMessageParams {
 
 // ============ Database Init ============
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
 
-  const SQL = await initSqlJs();
-
-  // Ensure directory exists
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
-  // Load existing database or create new one
-  if (fs.existsSync(DB_PATH)) {
-    const buffer = fs.readFileSync(DB_PATH);
-    db = new SQL.Database(buffer);
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(DB_PATH);
 
   // Create table
   db.run(`
@@ -258,18 +243,10 @@ async function initDb(): Promise<SqlJsDatabase> {
     `CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(account_id, agent_id, session_id, created_at)`,
   );
 
-  saveDb();
   return db;
 }
 
-function saveDb(): void {
-  if (!db) return;
-  const data = db.export();
-  const buffer = Buffer.from(data);
-  fs.writeFileSync(DB_PATH, buffer);
-}
-
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -311,8 +288,6 @@ export async function createMessage(params: CreateMessageParams): Promise<Messag
       now,
       now,
     ]);
-
-    saveDb();
 
     return {
       id,
@@ -549,7 +524,6 @@ export async function updateMessage(id: string, updates: UpdateMessageParams): P
     values.push(id);
 
     database.run(`UPDATE messages SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
 
     return getMessageById(id);
   });
@@ -562,7 +536,6 @@ export async function deleteMessage(id: string): Promise<boolean> {
 
   return withDb((database) => {
     database.run('DELETE FROM messages WHERE id = ?', [id]);
-    saveDb();
     return true;
   });
 }
@@ -582,7 +555,6 @@ export async function clearMessages(accountId: string, agentId?: string): Promis
     } else {
       database.exec('DELETE FROM messages WHERE account_id = ?', [accountId]);
     }
-    saveDb();
   });
 }
 
@@ -604,7 +576,6 @@ export async function markAllAsRead(accountId: string, agentId?: string): Promis
         [now, accountId]
       );
     }
-    saveDb();
     return 0;
   });
 }
@@ -728,7 +699,6 @@ export async function backfillMessagesSession(accountId: string, agentId: string
       [target, accountId, agentId],
     );
     const changed = Number(database.exec('SELECT changes()')[0]?.values[0]?.[0] ?? 0);
-    saveDb();
     return changed;
   });
 }
@@ -744,7 +714,6 @@ export async function reassignMessagesSession(
       'UPDATE messages SET session_id = ? WHERE account_id = ? AND agent_id = ? AND session_id = ?',
       [toSessionId, accountId, agentId, fromSessionId],
     );
-    saveDb();
   });
 }
 
@@ -768,7 +737,6 @@ export async function deleteMessagesBySession(accountId: string, agentId: string
       sessionId,
     ]);
     const changed = Number(database.exec('SELECT changes()')[0]?.values[0]?.[0] ?? 0);
-    saveDb();
     return changed;
   });
 }

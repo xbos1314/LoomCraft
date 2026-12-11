@@ -105,7 +105,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.loomcraft.server.plis
 
 注意事项：
 
-1. **SQLite 库在写入中拷贝可能不一致**，务必先停服务。
+1. **SQLite 是 WAL 模式，`*.db` 与同目录的 `*.db-wal` / `*.db-shm` 是一组**。只拷 `.db` 会丢掉尚未 checkpoint 的事务；要么停服务后整目录拷贝（关闭连接会自动 checkpoint），要么用 `sqlite3 platform.db ".backup out.db"` 做在线一致备份。
 2. `sessions/` 是模型上下文的真相来源，`messages.db` 只是展示层；两者一起备份才能完整还原会话。
 3. 换机或改 `LOOMCRAFT_DATA_DIR` 后，首次启动的路径对账会重写库里的绝对路径；对账只处理能唯一确定的目标，其余保留并告警。
 4. `miniprogram/_shared_build_cache/` 可以丢弃，会按需重建。
@@ -121,6 +121,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.loomcraft.server.plis
 | 冷启动到 `/health` 可用 | < 1.5 s |
 | 空闲常驻内存（RSS） | < 200 MB |
 | 首包框架开销 | < 30 ms |
-| 外部依赖 | 仅 Node >= 22 |
+| 外部依赖 | 仅 Node >= 22.5（内置 `node:sqlite`） |
 
 跑长会话或大项目后 RSS 上涨属正常，只要不持续单调增长即可；持续增长优先排查工具结果未截断与会话日志未压缩。

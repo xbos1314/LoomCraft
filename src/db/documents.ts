@@ -1,5 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -11,7 +10,7 @@ import { logger } from '../util/logger.js';
 const DB_DIR = resolveLoomCraftDataDir();
 const DB_PATH = path.join(DB_DIR, 'documents.db');
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 export type DocumentFormat = 'markdown';
 export type DocumentSource = 'user' | 'agent' | 'imported';
@@ -122,7 +121,7 @@ export interface UpdateDocumentTaskParams {
   errorMessage?: string;
 }
 
-function tryAlter(database: SqlJsDatabase, sql: string): void {
+function tryAlter(database: SqlDatabase, sql: string): void {
   try {
     database.run(sql);
   } catch {
@@ -130,19 +129,10 @@ function tryAlter(database: SqlJsDatabase, sql: string): void {
   }
 }
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
 
-  const SQL = await initSqlJs();
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
-  if (fs.existsSync(DB_PATH)) {
-    db = new SQL.Database(fs.readFileSync(DB_PATH));
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(DB_PATH);
 
   db.run(`
     CREATE TABLE IF NOT EXISTS documents (
@@ -196,7 +186,6 @@ async function initDb(): Promise<SqlJsDatabase> {
   db.run(`CREATE INDEX IF NOT EXISTS idx_document_tasks_document ON document_tasks(document_id, created_at DESC)`);
 
   reconcileDocumentPaths(db);
-  saveDb();
   return db;
 }
 
@@ -209,7 +198,7 @@ async function initDb(): Promise<SqlJsDatabase> {
  * only healed when the file actually exists under the canonical layout, so a
  * genuinely missing file still surfaces as an error instead of being masked.
  */
-export function reconcileDocumentPaths(database: SqlJsDatabase): void {
+export function reconcileDocumentPaths(database: SqlDatabase): void {
   const documentsRoot = path.join(resolveLoomCraftDataDir(), 'documents');
   const result = database.exec('SELECT id, account_id, file_path FROM documents');
   const rows = result[0]?.values ?? [];
@@ -261,13 +250,7 @@ export function normalizeDocumentName(name: string): string {
     .toLowerCase();
 }
 
-
-function saveDb(): void {
-  if (!db) return;
-  fs.writeFileSync(DB_PATH, Buffer.from(db.export()));
-}
-
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -310,7 +293,6 @@ export async function createDocument(params: CreateDocumentParams): Promise<Docu
         now,
       ],
     );
-    saveDb();
 
     return {
       id,
@@ -421,7 +403,6 @@ export async function updateDocument(
 
     values.push(id);
     database.run(`UPDATE documents SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     const res = database.exec(`SELECT * FROM documents WHERE id = ?`, [id]);
     if (res.length === 0 || res[0].values.length === 0) return null;
     return rowToDocument(res[0].columns, res[0].values[0]);
@@ -432,7 +413,6 @@ export async function deleteDocument(id: string): Promise<boolean> {
   return withDb((database) => {
     database.run(`DELETE FROM document_tasks WHERE document_id = ?`, [id]);
     database.run(`DELETE FROM documents WHERE id = ?`, [id]);
-    saveDb();
     return true;
   });
 }
@@ -460,7 +440,6 @@ export async function createDocumentTask(params: CreateDocumentTaskParams): Prom
         now,
       ],
     );
-    saveDb();
     return {
       id,
       documentId: params.documentId,
@@ -497,7 +476,6 @@ export async function updateDocumentTask(
 
     values.push(taskId);
     database.run(`UPDATE document_tasks SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     const res = database.exec(`SELECT * FROM document_tasks WHERE id = ?`, [taskId]);
     if (res.length === 0 || res[0].values.length === 0) return null;
     return rowToDocumentTask(res[0].columns, res[0].values[0]);

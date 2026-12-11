@@ -1,6 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
-import fs from 'node:fs';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +8,7 @@ import { resolveLoomCraftDataDir } from '../config/env.js';
 const DB_DIR = resolveLoomCraftDataDir();
 const DB_PATH = path.join(DB_DIR, 'memos.db');
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 // ============ Types ============
 
@@ -64,23 +62,10 @@ export interface QueryResult {
 
 // ============ Database Init ============
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
 
-  const SQL = await initSqlJs();
-
-  // Ensure directory exists
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
-  // Load existing database or create new one
-  if (fs.existsSync(DB_PATH)) {
-    const buffer = fs.readFileSync(DB_PATH);
-    db = new SQL.Database(buffer);
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(DB_PATH);
 
   // Create table
   db.run(`
@@ -106,18 +91,10 @@ async function initDb(): Promise<SqlJsDatabase> {
   db.run(`CREATE INDEX IF NOT EXISTS idx_memos_agent ON memos(account_id, agent_id, created_at DESC)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_memos_status ON memos(account_id, status)`);
 
-  saveDb();
   return db;
 }
 
-function saveDb(): void {
-  if (!db) return;
-  const data = db.export();
-  const buffer = Buffer.from(data);
-  fs.writeFileSync(DB_PATH, buffer);
-}
-
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -141,8 +118,6 @@ export async function createMemo(params: CreateMemoParams): Promise<Memo> {
       now,
       now,
     ]);
-
-    saveDb();
 
     return {
       id,
@@ -253,7 +228,6 @@ export async function updateMemo(id: string, updates: UpdateMemoParams): Promise
     values.push(id);
 
     database.run(`UPDATE memos SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
 
     return getMemoById(id);
   });
@@ -262,7 +236,6 @@ export async function updateMemo(id: string, updates: UpdateMemoParams): Promise
 export async function deleteMemo(id: string): Promise<boolean> {
   return withDb((database) => {
     database.run('DELETE FROM memos WHERE id = ?', [id]);
-    saveDb();
     return true;
   });
 }

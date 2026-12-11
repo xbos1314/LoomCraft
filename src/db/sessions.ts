@@ -1,6 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
-import fs from 'node:fs';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -57,7 +55,7 @@ export interface ListSessionsParams {
   offset?: number;
 }
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 
 function dbPath(): string {
   return path.join(resolveLoomCraftDataDir(), 'sessions.db');
@@ -67,13 +65,9 @@ export function newSessionId(): string {
   return `sess_${Date.now().toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
 }
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   if (db) return db;
-  const SQL = await initSqlJs();
-  const target = dbPath();
-  const dir = path.dirname(target);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  db = fs.existsSync(target) ? new SQL.Database(fs.readFileSync(target)) : new SQL.Database();
+  db = openDatabase(dbPath());
 
   db.run(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -108,16 +102,10 @@ async function initDb(): Promise<SqlJsDatabase> {
   db.run(`CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(account_id, agent_id, status, updated_at)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)`);
 
-  saveDb();
   return db;
 }
 
-function saveDb(): void {
-  if (!db) return;
-  fs.writeFileSync(dbPath(), Buffer.from(db.export()));
-}
-
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -142,7 +130,7 @@ function rowToSession(columns: string[], values: (string | number | null)[]): Se
   };
 }
 
-function rowsFrom(result: ReturnType<SqlJsDatabase['exec']>): SessionRecord[] {
+function rowsFrom(result: ReturnType<SqlDatabase['exec']>): SessionRecord[] {
   if (!result.length) return [];
   const { columns, values } = result[0];
   return values.map((row) =>
@@ -185,7 +173,6 @@ export async function createSession(params: CreateSessionParams): Promise<Sessio
         record.updatedAt,
       ],
     );
-    saveDb();
     return record;
   });
 }
@@ -202,7 +189,6 @@ export async function ensureSessionRecord(params: CreateSessionParams & { create
         Math.max(params.createdAt!, created.updatedAt),
         created.id,
       ]);
-      saveDb();
       return { ...created, createdAt: params.createdAt!, updatedAt: Math.max(params.createdAt!, created.updatedAt) };
     });
   }
@@ -298,7 +284,6 @@ export async function updateSession(id: string, updates: UpdateSessionParams): P
     }
     values.push(id);
     database.run(`UPDATE sessions SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     return getSessionById(id);
   });
 }
@@ -308,7 +293,6 @@ export async function touchSession(id: string): Promise<void> {
   if (!id) return;
   return withDb((database) => {
     database.run('UPDATE sessions SET updated_at = ? WHERE id = ?', [Date.now(), id]);
-    saveDb();
   });
 }
 
@@ -327,7 +311,6 @@ export async function setAutoTitleIfEmpty(id: string, title: string): Promise<st
       "UPDATE sessions SET title = ?, title_source = 'auto', updated_at = ? WHERE id = ? AND title = ''",
       [next, Date.now(), id],
     );
-    saveDb();
   });
   return next;
 }
@@ -335,7 +318,6 @@ export async function setAutoTitleIfEmpty(id: string, title: string): Promise<st
 export async function deleteSessionRecord(id: string): Promise<boolean> {
   return withDb((database) => {
     database.run('DELETE FROM sessions WHERE id = ?', [String(id || '')]);
-    saveDb();
     return true;
   });
 }

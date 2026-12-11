@@ -67,7 +67,7 @@ describe('HTTP 端点 PATCH /api/miniprogram/{appId}/profile', () => {
     expect(handlerSource).toContain('export async function handleMiniprogramUpdateProfile');
   });
 
-  it('经网关进程内的库写入，避免文件被内存副本回滚', () => {
+  it('经网关进程内的库写入，走统一校验与留痕', () => {
     const start = handlerSource.indexOf('export async function handleMiniprogramUpdateProfile');
     expect(start).toBeGreaterThan(-1);
     const body = handlerSource.slice(start, start + 2400);
@@ -83,7 +83,7 @@ describe('技能文档', () => {
     expect(skillSource).toContain('PATCH /api/miniprogram/{appId}/profile');
     expect(skillSource).toContain('禁止用 `action=create` 代替');
     expect(skillSource).toContain('禁止直接用 `sqlite3`');
-    // 说明为什么不能直接改文件
-    expect(skillSource).toContain('内存态');
+    // 说明为什么不能直接改文件：绕过服务端校验与留痕
+    expect(skillSource).toContain('绕过服务端的字段校验');
   });
 });

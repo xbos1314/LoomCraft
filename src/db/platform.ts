@@ -1,6 +1,4 @@
-import initSqlJs from 'sql.js';
-import type { Database as SqlJsDatabase } from 'sql.js';
-import fs from 'node:fs';
+import { openDatabase, type SqlDatabase } from './sqlite.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -9,7 +7,7 @@ import {
   resolveChatClawStateDir,
 } from '../auth/accounts.js';
 
-let db: SqlJsDatabase | null = null;
+let db: SqlDatabase | null = null;
 let loadedDbPath = '';
 
 export type UserStatus = 'active' | 'disabled';
@@ -175,16 +173,6 @@ function resolvePlatformDbPath(): string {
   return path.join(resolveChatClawStateDir(), 'platform.db');
 }
 
-function saveDb(): void {
-  if (!db) return;
-  const dbPath = resolvePlatformDbPath();
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(dbPath, Buffer.from(db.export()));
-}
-
 export function resetPlatformDbCacheForTests(): void {
   if (db) {
     db.close();
@@ -193,23 +181,13 @@ export function resetPlatformDbCacheForTests(): void {
   }
 }
 
-async function initDb(): Promise<SqlJsDatabase> {
+async function initDb(): Promise<SqlDatabase> {
   const dbPath = resolvePlatformDbPath();
   if (db && loadedDbPath === dbPath) {
     return db;
   }
 
-  const SQL = await initSqlJs();
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  if (fs.existsSync(dbPath)) {
-    db = new SQL.Database(fs.readFileSync(dbPath));
-  } else {
-    db = new SQL.Database();
-  }
+  db = openDatabase(dbPath);
   loadedDbPath = dbPath;
 
   db.run(`
@@ -511,11 +489,10 @@ async function initDb(): Promise<SqlJsDatabase> {
   seedDefaultRoles(db);
   syncLegacyAccountsInternal(db);
   syncDefaultAgentOwnershipsInternal(db);
-  saveDb();
   return db;
 }
 
-function seedDefaultRoles(database: SqlJsDatabase): void {
+function seedDefaultRoles(database: SqlDatabase): void {
   const now = Date.now();
   const defaults: Array<{
     id: string;
@@ -633,7 +610,7 @@ function seedDefaultRoles(database: SqlJsDatabase): void {
   }
 }
 
-function syncLegacyAccountsInternal(database: SqlJsDatabase): void {
+function syncLegacyAccountsInternal(database: SqlDatabase): void {
   const accountIds = listIndexedChatClawAccountIds();
   if (accountIds.length === 0) return;
 
@@ -689,7 +666,7 @@ function syncLegacyAccountsInternal(database: SqlJsDatabase): void {
   }
 }
 
-function syncDefaultAgentOwnershipsInternal(database: SqlJsDatabase): void {
+function syncDefaultAgentOwnershipsInternal(database: SqlDatabase): void {
   const now = Date.now();
   const assignments: Array<{
     agentId: string;
@@ -788,7 +765,7 @@ function syncDefaultAgentOwnershipsInternal(database: SqlJsDatabase): void {
   }
 }
 
-async function withDb<T>(fn: (database: SqlJsDatabase) => T): Promise<T> {
+async function withDb<T>(fn: (database: SqlDatabase) => T): Promise<T> {
   const database = await initDb();
   return fn(database);
 }
@@ -855,7 +832,6 @@ export async function createRole(params: {
         now,
       ],
     );
-    saveDb();
     return {
       id,
       code,
@@ -918,7 +894,6 @@ export async function updateRole(
     }
     values.push(roleId);
     database.run(`UPDATE roles SET ${setClause.join(', ')} WHERE id = ?`, values);
-    saveDb();
     const updated = database.exec(`SELECT * FROM roles WHERE id = ?`, [roleId]);
     return rowToRole(updated[0].columns, updated[0].values[0]);
   });
@@ -938,7 +913,6 @@ export async function deleteRole(roleId: string): Promise<{ deleted: boolean; re
     database.run(`DELETE FROM project_acl WHERE subject_type = 'role' AND subject_id = ?`, [roleId]);
     database.run(`DELETE FROM document_acl WHERE subject_type = 'role' AND subject_id = ?`, [roleId]);
     database.run(`DELETE FROM roles WHERE id = ?`, [roleId]);
-    saveDb();
     return { deleted: true };
   });
 }
@@ -948,7 +922,6 @@ export async function deleteRole(roleId: string): Promise<{ deleted: boolean; re
 export async function syncLegacyAccounts(): Promise<void> {
   await withDb((database) => {
     syncLegacyAccountsInternal(database);
-    saveDb();
   });
 }
 
@@ -1002,7 +975,6 @@ export async function upsertUserProfile(params: {
       values.push(params.accountId);
       database.run(`UPDATE user_profiles SET ${setClause.join(', ')} WHERE account_id = ?`, values);
     }
-    saveDb();
     const res = database.exec(`SELECT * FROM user_profiles WHERE account_id = ?`, [params.accountId]);
     return rowToUserProfile(res[0].columns, res[0].values[0]);
   });
@@ -1035,7 +1007,6 @@ export async function deleteUserProfile(accountId: string): Promise<void> {
     database.run(`DELETE FROM file_shares WHERE account_id = ?`, [accountId]);
     database.run(`DELETE FROM document_shares WHERE account_id = ?`, [accountId]);
     database.run(`DELETE FROM user_profiles WHERE account_id = ?`, [accountId]);
-    saveDb();
   });
 }
 
@@ -1067,7 +1038,6 @@ export async function setUserRoles(accountId: string, roleIds: string[]): Promis
         );
       }
     }
-    saveDb();
     const res = database.exec(
       `SELECT r.* FROM roles r
        JOIN user_roles ur ON ur.role_id = r.id
@@ -1099,7 +1069,6 @@ export async function setRoleMembers(roleId: string, accountIds: string[]): Prom
         [accountId, roleId, now],
       );
     }
-    saveDb();
     return unique;
   });
 }
@@ -1169,7 +1138,6 @@ export async function replaceProjectAcl(
         ],
       );
     }
-    saveDb();
     const res = database.exec(`SELECT * FROM project_acl WHERE app_id = ? ORDER BY created_at ASC`, [appId]);
     if (res.length === 0) return [];
     return res[0].values.map((row) => rowToProjectAcl(res[0].columns, row));
@@ -1192,7 +1160,6 @@ export async function upsertProjectAclEntry(params: {
        ON CONFLICT(app_id, subject_type, subject_id) DO UPDATE SET access_level = excluded.access_level`,
       [id, params.appId, params.subjectType, params.subjectId, params.accessLevel, params.createdBy, now],
     );
-    saveDb();
     const res = database.exec(
       `SELECT * FROM project_acl WHERE app_id = ? AND subject_type = ? AND subject_id = ?`,
       [params.appId, params.subjectType, params.subjectId],
@@ -1205,7 +1172,6 @@ export async function deleteProjectAclByApp(appId: string): Promise<void> {
   await withDb((database) => {
     database.run(`DELETE FROM project_acl WHERE app_id = ?`, [appId]);
     database.run(`DELETE FROM project_access_requests WHERE app_id = ?`, [appId]);
-    saveDb();
   });
 }
 
@@ -1229,7 +1195,6 @@ export async function createProjectAccessRequest(params: {
        VALUES (?, ?, ?, ?, 'pending', '', ?, ?)`,
       [id, params.appId, params.accountId, (params.reason || '').trim(), now, now],
     );
-    saveDb();
     return {
       id,
       appId: params.appId,
@@ -1276,7 +1241,6 @@ export async function decideProjectAccessRequest(
         [`pacl_${randomUUID().replace(/-/g, '').slice(0, 12)}`, reqRecord.appId, reqRecord.accountId, reviewedBy, now],
       );
     }
-    saveDb();
     const updated = database.exec(`SELECT * FROM project_access_requests WHERE id = ?`, [requestId]);
     return rowToAccessRequest(updated[0].columns, updated[0].values[0]);
   });
@@ -1335,7 +1299,6 @@ export async function replaceDocumentAcl(
         ],
       );
     }
-    saveDb();
     const res = database.exec(`SELECT * FROM document_acl WHERE document_id = ? ORDER BY created_at ASC`, [documentId]);
     if (res.length === 0) return [];
     return res[0].values.map((row) => rowToDocumentAcl(res[0].columns, row));
@@ -1345,7 +1308,6 @@ export async function replaceDocumentAcl(
 export async function deleteDocumentAclByDocument(documentId: string): Promise<void> {
   await withDb((database) => {
     database.run(`DELETE FROM document_acl WHERE document_id = ?`, [documentId]);
-    saveDb();
   });
 }
 
@@ -1376,7 +1338,6 @@ export async function appendAuditLog(params: {
         now,
       ],
     );
-    saveDb();
     return {
       id,
       accountId: params.accountId,
@@ -1479,7 +1440,7 @@ export async function listAuditActions(): Promise<Array<{ action: string; count:
  */
 export const AUDIT_PURGE_ACTION = 'platform.audit_purge';
 
-/** 单次批量删除上限：sql.js 是单线程 WASM，一次删太多会长时间占住落盘。 */
+/** 单次批量删除上限：控制单个事务的写锁持有时间，避免长时间挡住其它写入。 */
 export const MAX_AUDIT_DELETE_BATCH = 200;
 
 /**
@@ -1531,7 +1492,6 @@ export async function deleteAuditLogs(ids: string[]): Promise<{
         `DELETE FROM audit_logs WHERE id IN (${deleted.map(() => '?').join(', ')})`,
         deleted,
       );
-      saveDb();
     }
     return { deleted, skipped };
   });
@@ -1782,7 +1742,6 @@ export async function upsertAgentMetadata(input: {
       next.updatedAt,
     ],
   );
-  saveDb();
   return next;
 }
 
@@ -1790,7 +1749,6 @@ export async function deleteAgentMetadata(agentId: string): Promise<void> {
   const database = await initDb();
   database.run(`DELETE FROM agent_metadata WHERE agent_id = ?`, [agentId]);
   database.run(`DELETE FROM user_studio_agents WHERE agent_id = ?`, [agentId]);
-  saveDb();
 }
 
 export async function listUserStudioAgentIds(accountId: string): Promise<string[]> {
@@ -1809,13 +1767,11 @@ export async function addUserStudioAgent(accountId: string, agentId: string): Pr
     `INSERT OR REPLACE INTO user_studio_agents (account_id, agent_id, created_at) VALUES (?, ?, ?)`,
     [accountId, agentId, Date.now()],
   );
-  saveDb();
 }
 
 export async function removeUserStudioAgent(accountId: string, agentId: string): Promise<void> {
   const database = await initDb();
   database.run(`DELETE FROM user_studio_agents WHERE account_id = ? AND agent_id = ?`, [accountId, agentId]);
-  saveDb();
 }
 
 export async function clearNonOwnerStudioPins(agentId: string, ownerAccountId: string): Promise<void> {
@@ -1825,7 +1781,6 @@ export async function clearNonOwnerStudioPins(agentId: string, ownerAccountId: s
   } else {
     database.run(`DELETE FROM user_studio_agents WHERE agent_id = ?`, [agentId]);
   }
-  saveDb();
 }
 
 // ============ File Shares ============
@@ -1899,7 +1854,6 @@ export async function upsertFileShare(input: {
       now,
     ],
   );
-  saveDb();
   return (await getFileShareByFileId(input.fileId))!;
 }
 
@@ -1909,13 +1863,11 @@ export async function incrementFileShareDownload(shareCode: string): Promise<voi
     `UPDATE file_shares SET download_count = download_count + 1, updated_at = ? WHERE share_code = ?`,
     [Date.now(), shareCode],
   );
-  saveDb();
 }
 
 export async function deleteFileShareByFileId(fileId: string): Promise<void> {
   const database = await initDb();
   database.run(`DELETE FROM file_shares WHERE file_id = ?`, [fileId]);
-  saveDb();
 }
 
 // ============ Document Shares ============
@@ -1989,7 +1941,6 @@ export async function upsertDocumentShare(input: {
       now,
     ],
   );
-  saveDb();
   return (await getDocumentShareByDocumentId(input.documentId))!;
 }
 
@@ -1999,13 +1950,11 @@ export async function incrementDocumentShareView(shareCode: string): Promise<voi
     `UPDATE document_shares SET view_count = view_count + 1, updated_at = ? WHERE share_code = ?`,
     [Date.now(), shareCode],
   );
-  saveDb();
 }
 
 export async function deleteDocumentShareByDocumentId(documentId: string): Promise<void> {
   const database = await initDb();
   database.run(`DELETE FROM document_shares WHERE document_id = ?`, [documentId]);
-  saveDb();
 }
 
 // ============ Model Providers / Entries / Platform Settings (M1) ============
@@ -2200,7 +2149,6 @@ export async function upsertModelProvider(input: {
         next.updatedAt,
       ],
     );
-    saveDb();
     return next;
   });
 }
@@ -2209,7 +2157,6 @@ export async function deleteModelProvider(providerId: string): Promise<void> {
   return withDb((database) => {
     database.run(`DELETE FROM model_entries WHERE provider_id = ?`, [providerId]);
     database.run(`DELETE FROM model_providers WHERE id = ?`, [providerId]);
-    saveDb();
   });
 }
 
@@ -2319,7 +2266,6 @@ export async function upsertModelEntry(input: {
         next.updatedAt,
       ],
     );
-    saveDb();
     return next;
   });
 }
@@ -2327,7 +2273,6 @@ export async function upsertModelEntry(input: {
 export async function deleteModelEntry(fullId: string): Promise<void> {
   return withDb((database) => {
     database.run(`DELETE FROM model_entries WHERE full_id = ?`, [fullId]);
-    saveDb();
   });
 }
 
@@ -2350,7 +2295,6 @@ export async function setPlatformSetting(key: string, value: unknown): Promise<v
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       [key, JSON.stringify(value ?? null), Date.now()],
     );
-    saveDb();
   });
 }
 
@@ -2447,7 +2391,6 @@ export async function upsertManagedAgent(input: {
         next.updatedAt,
       ],
     );
-    saveDb();
     return next;
   });
 }
@@ -2455,10 +2398,8 @@ export async function upsertManagedAgent(input: {
 export async function deleteManagedAgent(agentId: string): Promise<void> {
   return withDb((database) => {
     database.run(`DELETE FROM managed_agents WHERE id = ?`, [agentId]);
-    saveDb();
   });
 }
-
 
 // ============ Memory Chunks (D8: SQLite-backed memory index) ============
 
@@ -2483,7 +2424,6 @@ export async function replaceMemoryChunks(
         [agentId, chunk.filePath, chunk.chunkIndex, chunk.content, chunk.mtimeMs],
       );
     }
-    saveDb();
   });
 }
 
@@ -2507,6 +2447,5 @@ export async function listMemoryChunks(agentId: string): Promise<MemoryChunkReco
 export async function deleteMemoryChunks(agentId: string): Promise<void> {
   return withDb((database) => {
     database.run(`DELETE FROM memory_chunks WHERE agent_id = ?`, [agentId]);
-    saveDb();
   });
 }
