@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="306" viewBox="0 0 800 306" role="img" aria-label="5 次真实交付的端到端耗时">
+  <g transform="translate(10,0)">
+<text x="0" y="18" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="700" fill="#64748b">5 次真实交付 · 端到端耗时</text>
+  <text x="0" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#64748b" opacity="0.75">单轮对话从需求到成品可访问，平均 184s（最长 248s）</text>
+  <text x="0" y="68" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#64748b">扫码互动投票小程序</text>
+  <text x="0" y="84" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">小程序</text>
+  <rect x="168" y="56" width="516" height="20" rx="10" fill="#e2e8f0" opacity="0.45"/>
+  <rect x="168" y="56" width="489.0" height="20" rx="10" fill="#6366f1"/>
+  <text x="667.0" y="71" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#64748b">235s</text>
+  <text x="0" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#64748b">星际跃迁小游戏</text>
+  <text x="0" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">小游戏</text>
+  <rect x="168" y="100" width="516" height="20" rx="10" fill="#e2e8f0" opacity="0.45"/>
+  <rect x="168" y="100" width="353.7" height="20" rx="10" fill="#6366f1"/>
+  <text x="531.7" y="115" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#64748b">170s</text>
+  <text x="0" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#64748b">发布会宣传视频 + 海报</text>
+  <text x="0" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">视频海报</text>
+  <rect x="168" y="144" width="516" height="20" rx="10" fill="#e2e8f0" opacity="0.45"/>
+  <rect x="168" y="144" width="516.0" height="20" rx="10" fill="#6366f1"/>
+  <text x="694.0" y="159" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#64748b">248s</text>
+  <text x="0" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#64748b">路演交互式演讲 PPT</text>
+  <text x="0" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">演讲 PPT</text>
+  <rect x="168" y="188" width="516" height="20" rx="10" fill="#e2e8f0" opacity="0.45"/>
+  <rect x="168" y="188" width="166.5" height="20" rx="10" fill="#6366f1"/>
+  <text x="344.5" y="203" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#64748b">80s</text>
+  <text x="0" y="244" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#64748b">数据中心 3D 数字孪生展厅</text>
+  <text x="0" y="260" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">3D 展厅</text>
+  <rect x="168" y="232" width="516" height="20" rx="10" fill="#e2e8f0" opacity="0.45"/>
+  <rect x="168" y="232" width="387.0" height="20" rx="10" fill="#6366f1"/>
+  <text x="565.0" y="247" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#64748b">186s</text>
+  <text x="0" y="298" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#64748b" opacity="0.6">模型 zhipu/glm-5.3-flash · 思考强度 high · 数据取自会话轨迹 trace_json.durationMs</text>
+  </g>
+</svg>

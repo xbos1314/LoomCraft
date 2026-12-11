@@ -126,6 +126,11 @@ export interface TurnExecutionTrace {
   startedAt: number;
   finishedAt?: number;
   durationMs?: number;
+  /**
+   * 本回合累计的模型用量。存在这里是为了让「这次交付花了多少 token」能被
+   * 逐项目核算，而不只是汇总到智能体级的 lifetime 计数上。
+   */
+  usage?: { inputTokens: number; outputTokens: number };
   steps: TraceStepItem[];
   summary: TurnTraceSummary;
   /** 若因超过 64 KB 预算裁剪了部分详情，标为 true。 */

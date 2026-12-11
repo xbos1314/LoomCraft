@@ -298,6 +298,32 @@ describe('compactTraceForStorage (§4.3)', () => {
     expect(Buffer.byteLength(JSON.stringify(compacted), 'utf8')).toBeLessThan(64 * 1024);
   });
 
+  it('carries per-turn token usage through compaction', () => {
+    // Token cost is reported per delivery, so the counter has to survive the
+    // storage budget trimming that rewrites `summary` and clips step details.
+    const trace = buildTurnTrace({
+      turnId: 'turn_usage',
+      status: 'completed',
+      startedAt: 1000,
+      finishedAt: 2000,
+      usage: { inputTokens: 273973, outputTokens: 13241 },
+      steps: [makeStep(1, 1)],
+    });
+    expect(trace.usage).toEqual({ inputTokens: 273973, outputTokens: 13241 });
+    expect(compactTraceForStorage(trace).usage).toEqual({ inputTokens: 273973, outputTokens: 13241 });
+  });
+
+  it('omits usage when the caller has no measurement', () => {
+    const trace = buildTurnTrace({
+      turnId: 'turn_no_usage',
+      status: 'completed',
+      startedAt: 1000,
+      finishedAt: 2000,
+      steps: [makeStep(1, 1)],
+    });
+    expect(trace.usage).toBeUndefined();
+  });
+
   it('clips an oversized trace to the 64 KB budget while keeping the full index', () => {
     const steps = Array.from({ length: 20 }, (_, i) => makeStep(i + 1, 8));
     const trace = buildTurnTrace({

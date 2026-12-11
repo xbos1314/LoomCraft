@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { loadLoomCraftEnv, getServerPort, resolveLoomCraftDataDir, isHttpsRequired, isPlaintextLoginAllowed } from './config/env.js';
 import { describeLoginCaptchaPolicy } from './auth/captcha-policy.js';
 import { describeCredentialKeyPolicy } from './auth/credential-key.js';
@@ -60,13 +61,32 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info(`Received ${signal}, shutting down gracefully...`);
-    try {
-      await shutdownStandaloneRuntime();
-      await stopChatClawWsServer();
-      await stopHttpServer();
-    } catch (err) {
-      logger.error(`Shutdown error: ${String(err)}`);
+
+    // Every step runs in its own try/catch on purpose. A half-closed process is
+    // worse than a loud log line: skipping the HTTP/WS teardown leaves the port
+    // and the SQLite files held while the supervisor already considers us gone.
+    const steps: Array<[string, () => Promise<unknown>]> = [
+      ['agent runtime', shutdownStandaloneRuntime],
+      ['websocket server', stopChatClawWsServer],
+      ['http server', stopHttpServer],
+    ];
+    const failed: string[] = [];
+    for (const [name, step] of steps) {
+      try {
+        await step();
+      } catch (err) {
+        failed.push(name);
+        logger.error(`Shutdown step "${name}" failed: ${String(err)}`);
+      }
     }
+
+    // Exit code has to agree with the log: a clean 0 after a failed cleanup is
+    // how "it says it stopped" and "it still holds the port" get confused.
+    if (failed.length > 0) {
+      logger.error(`Shutdown incomplete, failed step(s): ${failed.join(', ')}`);
+      process.exit(1);
+    }
+    logger.info('Shutdown complete.');
     process.exit(0);
   };
 

@@ -711,6 +711,7 @@ export class AgentLoop {
             status,
             startedAt: turnStartedAt,
             finishedAt: turnFinishedAt,
+            usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
             steps: traceSteps,
           }),
         );

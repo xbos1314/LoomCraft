@@ -6,14 +6,18 @@
   "author": "LoomCraft Contributors",
   "type": "module",
   "bin": {
+    "loomcraft": "./dist/standalone.js",
     "loomcraft-account": "./bin/loomcraft-account.js"
   },
   "files": [
+    "dist/",
+    "web/dist/",
     "assets/",
     "src/",
     "bin/",
     "!src/**/*.test.ts",
     "!src/**/node_modules/",
+    "docs/",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
     "skills/"
@@ -25,7 +29,8 @@
     "start": "node dist/standalone.js",
     "dev": "tsx watch src/standalone.ts",
     "build:all": "npm run build && npm --prefix web run build",
-    "prepublishOnly": "npm run typecheck && npm run build"
+    "prepack": "npm run build:all",
+    "prepublishOnly": "npm run typecheck"
   },
   "engines": {
     "node": ">=22"

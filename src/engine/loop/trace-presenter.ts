@@ -801,6 +801,7 @@ export function buildTurnTrace(params: {
   status: TurnExecutionTrace['status'];
   startedAt: number;
   finishedAt?: number;
+  usage?: { inputTokens: number; outputTokens: number };
   steps: TraceStepItem[];
 }): TurnExecutionTrace {
   const steps = params.steps
@@ -821,6 +822,12 @@ export function buildTurnTrace(params: {
     startedAt: params.startedAt,
     finishedAt,
     durationMs: Math.max(0, finishedAt - params.startedAt),
+    usage: params.usage
+      ? {
+          inputTokens: Math.max(0, Math.floor(params.usage.inputTokens || 0)),
+          outputTokens: Math.max(0, Math.floor(params.usage.outputTokens || 0)),
+        }
+      : undefined,
     steps,
     summary: buildTurnTraceSummary(steps),
   };

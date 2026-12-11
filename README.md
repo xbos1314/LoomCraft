@@ -1,8 +1,72 @@
 # LoomCraft（织机智造）
 
-**LoomCraft** 是一个可独立运行的**多用户 AI 智能体智造平台**：单进程 Node 服务即可提供 HTTP API、WebSocket 实时对话、Web 控制台、六大品类 AI 作品沙箱引擎、文档知识库、云文件交付中心与 RBAC 治理体系，并配套移动/小程序客户端 `loomcraft-ui`。
+<p>
+  <img src="docs/assets/badge-node.svg" alt="node >= 22" />
+  <img src="docs/assets/badge-tests.svg" alt="457 tests passing" />
+  <img src="docs/assets/badge-kinds.svg" alt="6 deliverable categories" />
+  <img src="docs/assets/badge-license.svg" alt="MIT" />
+</p>
 
-LoomCraft 是完全独立的单进程服务，**不依赖任何外部宿主或插件框架**：`node dist/standalone.js` 就是完整服务，零插件、零宿主配置、冷启动 < 1.5s、常驻内存 < 200MB。
+**给它一句需求，或者一份写好的 PRD，它交付一个能扫码打开的作品。**
+
+LoomCraft 是一个可独立运行的多用户 AI 智能体智造平台：`node dist/standalone.js` 一个进程就是完整服务——HTTP API、WebSocket 实时对话、Web 控制台、六大品类作品沙箱引擎、文档知识库、云文件交付中心与 RBAC 治理体系。不依赖任何外部宿主或插件框架，零插件、零宿主配置。
+
+> 本机实测：冷启动 **0.70s**，常驻内存 **约 240MB**（sql.js 整库驻留），5 次真实交付平均 **184s**、**19.8 万输入 token**。下面的数字取自已跑通的会话轨迹，不是估算。
+
+---
+
+## 一次真实交付长什么样
+
+同一个账号、同一个模型（`zhipu/glm-5.3-flash`，思考强度 `high`），连续 5 个需求，全部单轮对话完成（**2026-12-11 本机实测**）：
+
+| # | 用户实际输入 | 交付物 | 耗时 | 步骤 | 工具调用 | 输入 / 输出 tokens |
+|---|---|---|---|---|---|---|
+| 1 | 《赛场实时互动投票小程序 PRD》文档 | 扫码即用的现场投票小程序（星级评分 + 防刷票 + 实时榜单） | 235s | 15 | 18 | 273,973 / 13,241 |
+| 2 | 《织机星际跃迁小游戏策划案》文档 | HTML5 Canvas 躲避小游戏（三轨切换 + 连击倍率） | 170s | 7 | 11 | 158,551 / 10,709 |
+| 3 | 一段创作指令（`kind=promo`） | 动态宣传视频 + 9:16 营销海报 | 248s | 10 | 11 | 317,051 / 18,672 |
+| 4 | 《2026 路演交互式演讲 PPT 方案》文档 | 交互式演讲 PPT（放映 / 缩略图 / `.pptx` 导出 / 扫码遥控） | 80s | 7 | 6 | 107,686 / 5,297 |
+| 5 | 一段创作指令（`kind=scene3d`） | Three.js 3D 数字孪生展厅（多机位 + 爆炸拆解 + 热点标注） | 186s | 7 | 8 | 134,721 / 12,656 |
+| | **合计 / 平均** | **5 个构建就绪成品（3 个已发布）** | **919s / 184s** | **46 / 9.2** | **54 / 10.8** | **991,982 / 60,575** |
+
+<img src="docs/assets/delivery-duration.svg" alt="5 次真实交付的端到端耗时：80s 到 248s，平均 184s" width="780" />
+
+<img src="docs/assets/delivery-tokens.svg" alt="同一批交付的 token 消耗：输入 991,982、输出 60,575" width="780" />
+
+### 成功率与返工
+
+| 指标 | 实测值 |
+|---|---|
+| 单轮完成率 | **5 / 5**，没有一次需要追加追问或人工改稿 |
+| 工具调用报错 | 54 次里 3 次失败（5.6%），**全部由智能体在同一轮内重试修复** |
+| 人工介入 | **0 次** |
+| 交付形态 | 均已构建产出 `dist/` 与自动截图封面 `renders/cover.jpg`，`status` 全为 `ready`；其中 **3 个已发布**（`publish_status=published`）可公开访问，2 个小程序 / 小游戏构建就绪但**停在未发布态**——发布是一道显式闸门，不是构建完就自动上线 |
+
+三次报错都发生在「批量写文件」这一步（一次写了 3 个文件时失败），智能体自己读了报错、缩小批次后重写，然后继续构建——这类自恢复能力比"零报错"更接近真实运行状态。
+
+### 这些数字是怎么来的
+
+```bash
+# 耗时、步数、工具调用数：直接读会话轨迹
+sqlite3 ~/.loomcraft/messages.db \
+  "SELECT json_extract(trace_json,'$.durationMs'),
+          json_extract(trace_json,'$.summary.stepCount'),
+          json_extract(trace_json,'$.summary.toolCallCount')
+   FROM messages WHERE trace_json IS NOT NULL;"
+```
+
+- **耗时** = 该轮 `turn_start` → `turn_end`，取自 `trace_json.durationMs`
+- **token** = 该轮最后一个 `assistant_step` 的累计 `usage`（每步都会重发上下文，所以输入天然远大于输出）
+- **步数 / 工具调用** = `trace_json.summary`，报错数同源
+
+### 这张表不能证明什么
+
+写清楚比写得漂亮重要：
+
+- **样本只有 5 个**，同一个模型、同一个账号、同一天。这是台账，不是 benchmark。
+- **需求质量偏高**：5 个里有 3 个是写好的 PRD/策划案，不代表"一句话就能出成品"的成功率。
+- **没有失败样本**。5/5 说明的是"这 5 次没失败"，不是"失败率为零"——我们还没撞到过模型完全跑偏、需要人从头重做的情况。
+- **token 只是量，不是钱**。换算成成本要按你实际用的服务商单价算；同一份需求换模型，这个数会差一个量级。
+- **没有并发与长稳测试**：单人单任务，没压过 10 个人同时让它干活。
 
 ---
 
@@ -21,6 +85,15 @@ LoomCraft 是完全独立的单进程服务，**不依赖任何外部宿主或�
 - **权限与治理**：多用户账号级隔离、RBAC 权限矩阵、智能体独立工作区、模型服务商与主备路由管理。
 - **原生账号级安全边界**：所有工具调用由服务端强制注入身份，5 道门禁（Auth → IdentityBind → Ownership/PathSandbox → Execute → OutputGuard/Audit）；AI 生成的后端代码运行在 Node `--permission` 沙箱内。
 - **登录防护**：默认启用自托管滑块验证码（服务端绘制并栅格化为图片，不向任何第三方发请求）+ IP/账号双维度失败限流 + 可选的凭证信封加密（浏览器用 RSA-OAEP 加密账号密码，零第三方依赖），详见[登录防护](#登录防护传输凭证加密人机验证失败限流)。
+
+### 生成之后：预览 → 审核 → 发布 → 回滚
+
+真正决定这套东西能不能给业务同事用的，不是"能生成"，是"生成之后怎么办"。这条链路是显式的：
+
+- **每次构建都留一个 revision**。本机历史里单个项目累计到 **77 个版本**，改坏了随时能翻回上一版，不用重跑生成。
+- **发布是独立闸门**，不是构建完自动上线：`miniprogram_releases` 记录 `version + status`（`pending_review` / `approved` / `rejected`），有发布权限的人审过才对外可见。上面 5 个成品里 3 个已发布、2 个仍停在未发布态，就是这个闸门在起作用。
+- **回滚 = 把旧 revision 重新发布**，几秒钟的事，不产生新的 token 消耗。
+- **封面是真截图**：构建完成后由 Headless Chrome 打开产物实拍 `renders/cover.jpg`，广场列表里不是占位图。
 
 ### 工具与技能
 
@@ -85,6 +158,19 @@ npm run dev
 2. 用 `node bin/loomcraft-account.js create` 创建首个账号，并在 RBAC 中授予 `super_admin`。
 3. 进入「模型管理」新增模型服务商与模型，点击「测试连通性」。推理模型可在同一弹窗里设置**默认思考强度**，该模型每次对话都按此档位运行；未设置时取「全局默认思考强度」（初始 `low`）。思考强度只在模型与全局两处配置，会话与智能体不单独设置。
 4. 在「AI 智造工坊」开始对话与创作。
+
+---
+
+## 从 npm 包安装（可选）
+
+源码构建不是唯一路径。包内已经包含编译后的服务端 `dist/` 与 Web 控制台 `web/dist/`，装完就能直接跑：
+
+```bash
+npm i -g loomcraft
+LOOMCRAFT_TOKEN_SECRET=$(openssl rand -hex 32) loomcraft   # 等价于 node dist/standalone.js
+```
+
+> `.env` 是从**包安装目录**读取的，不是当前工作目录；用环境变量传配置更省事。数据目录仍然是 `~/.loomcraft`（`LOOMCRAFT_DATA_DIR` 可覆盖）。
 
 ---
 
