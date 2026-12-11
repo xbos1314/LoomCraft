@@ -141,7 +141,15 @@
 
 ## 4. WebSocket 契约（`/ws`）
 
-### 4.1 客户端上行
+### 4.1 连接与鉴权
+
+浏览器无法在 WebSocket 握手时设置自定义头，所以凭证走**子协议**：客户端把 `['lc.v1', 'lc.token.<jwt>']` 放进 `Sec-WebSocket-Protocol`，服务端从 `lc.token.` 前缀取出 JWT，并在 101 响应里回 `lc.v1`。
+
+不放 query 的原因很直接：URL 会进 nginx 的 access/error log、`Referer` 以及各级代理的追踪记录，等于把 7 天有效的会话凭证写进磁盘。
+
+旧客户端仍可用 `/ws?token=<jwt>` 连接——服务端保留回落并打一条 `deprecated` 警告，这样一次部署不会踢掉从旧 bundle 加载的页面。反代需要透传 `Sec-WebSocket-Protocol`（nginx 默认转发，无需额外配置）。
+
+### 4.2 客户端上行
 
 | 帧 | 字段 | 说明 |
 |---|---|---|
@@ -150,7 +158,7 @@
 | `stop_agent` | `agent_id` | 中止当前 Turn，毫秒级取消 LLM 请求与工具 |
 | `ping` | — | 心跳 |
 
-### 4.2 服务端下行
+### 4.3 服务端下行
 
 | 帧 | 关键字段 | 说明 |
 |---|---|---|
@@ -170,7 +178,7 @@
 | `typing_start` / `typing_stop` | `agent_id` | 打字指示 |
 | `error` | `error`、`request_id?` | 错误回包 |
 
-### 4.3 会话归属时序
+### 4.4 会话归属时序
 
 首条消息可能是"草稿态"（前端还没有 session id），服务端按固定顺序保证前端不丢帧：
 

@@ -138,6 +138,41 @@ export async function startChatClawWsServer(options: WsServerOptions): Promise<v
   log?.(`ChatClaw WebSocket server attached on path ${upgradePath}`);
 }
 
+/** Echoed back on the 101 response; the WebSocket spec requires the server to
+ *  pick one of the offered subprotocols, so a marker has to be present. */
+const WS_SUBPROTOCOL = "lc.v1";
+const WS_TOKEN_PREFIX = "lc.token.";
+
+/**
+ * Read the auth token from the handshake.
+ *
+ * Browsers cannot set custom headers on a WebSocket handshake, which is why the
+ * token used to ride in the query string — but that puts a valid session
+ * credential into every access log, `Referer`, and proxy trace. The subprotocol
+ * list is the only browser-reachable header that can carry it.
+ *
+ * The query string stays supported so a deploy does not drop sessions whose page
+ * was loaded from the previous bundle, but it is logged as deprecated.
+ */
+export function extractWsToken(
+  req: http.IncomingMessage,
+  url: URL,
+): { token: string | null; viaQuery: boolean } {
+  const header = req.headers["sec-websocket-protocol"];
+  const protocols = (typeof header === "string" ? header : "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  for (const protocol of protocols) {
+    if (protocol.startsWith(WS_TOKEN_PREFIX)) {
+      const token = protocol.slice(WS_TOKEN_PREFIX.length);
+      if (token) return { token, viaQuery: false };
+    }
+  }
+  const queryToken = url.searchParams.get("token");
+  return { token: queryToken, viaQuery: queryToken !== null };
+}
+
 function handleUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer): void {
   if (!wss) {
     rejectUpgrade(socket, 503, "Service Unavailable");
@@ -150,10 +185,16 @@ function handleUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buff
     return;
   }
 
-  const token = url.searchParams.get("token");
+  const { token, viaQuery } = extractWsToken(req, url);
   if (!token) {
     rejectUpgrade(socket, 401, "Missing token");
     return;
+  }
+  if (viaQuery) {
+    logger.warn(
+      "ws: token supplied in the query string is deprecated (it leaks into access logs); " +
+        "the client should send it via Sec-WebSocket-Protocol as lc.token.<jwt>",
+    );
   }
 
   const accountInfo = verifyTokenGetAccount(token);

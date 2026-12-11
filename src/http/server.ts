@@ -21,6 +21,7 @@ import { getCorsOrigins, getLoginCaptchaMode, getWebDistOverride, isPlaintextLog
 import { describeCredentialPublicKeys } from "../auth/credential-key.js";
 import { envelopeFailureMessage, openCredentialEnvelope } from "../auth/credential-envelope.js";
 import { applySecurityHeaders, buildAuthCookie, buildClearedAuthCookie, isPlaintextLoginRejected, isTransportSecure } from "./security.js";
+import { cacheControlForWebAsset, sendStaticAsset } from "./static-assets.js";
 import { describeSliderCaptcha, issueSliderChallenge, verifySliderCaptcha } from "../auth/slider-captcha.js";
 import { takeIssueToken } from "../auth/issue-rate-limit.js";
 import { isLoginCaptchaRequired } from "../auth/captcha-policy.js";
@@ -759,6 +760,7 @@ function handleHealth(res: http.ServerResponse): void {
 }
 
 function resolveWebDistDir(): string {
+  if (cachedWebDistDir) return cachedWebDistDir;
   const candidates: string[] = [];
   const webDistOverride = getWebDistOverride();
   if (webDistOverride) {
@@ -772,11 +774,16 @@ function resolveWebDistDir(): string {
   );
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, "index.html"))) {
+      cachedWebDistDir = dir;
       return dir;
     }
   }
   return candidates[0];
 }
+
+/** Resolved once: the directory does not move while the process runs, and this
+ *  used to cost four `existsSync` calls on every static request. */
+let cachedWebDistDir: string | null = null;
 
 const CREDENTIAL_KEY_MARKER = /<script type="application\/json" id="lc-cred-key">[\s\S]*?<\/script>/;
 
@@ -829,28 +836,32 @@ function handleWebConsoleStatic(res: http.ServerResponse, req: http.IncomingMess
     res.end("Forbidden");
     return;
   }
-  const sendFile = (filePath: string) => {
-    const isHtml = filePath.endsWith(".html");
-    const raw = fs.readFileSync(filePath);
-    const buf = isHtml ? injectCredentialKeys(raw) : raw;
-    res.writeHead(200, {
-      "Content-Type": getMimeTypeFromFileName(filePath),
-      "Content-Length": buf.length,
-      ...(isHtml ? { "Cache-Control": "no-cache, no-store, must-revalidate" } : {}),
+  const sendShell = (): void => {
+    const indexPath = path.join(webDistDir, "index.html");
+    const sent = sendStaticAsset(req, res, indexPath, {
+      contentType: "text/html; charset=utf-8",
+      // `no-cache` rather than `no-store`: the shell carries no user data, and a
+      // revalidated 304 saves the full document on every navigation.
+      cacheControl: "no-cache",
+      transform: injectCredentialKeys,
     });
-    res.end(req.method === "HEAD" ? undefined : buf);
+    if (sent) return;
+    res.writeHead(503, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<h1>织机智造 Web 端尚未构建</h1><p>请在 web/ 目录运行 npm run build。</p>");
   };
   if (fs.existsSync(safeTarget) && fs.statSync(safeTarget).isFile()) {
-    sendFile(safeTarget);
-    return;
+    if (safeTarget.endsWith(".html")) {
+      // Any HTML gets the credential-key injection, not just index.html.
+      sendShell();
+      return;
+    }
+    const sent = sendStaticAsset(req, res, safeTarget, {
+      contentType: getMimeTypeFromFileName(safeTarget),
+      cacheControl: cacheControlForWebAsset(relative),
+    });
+    if (sent) return;
   }
-  const fallbackIndex = path.join(webDistDir, "index.html");
-  if (fs.existsSync(fallbackIndex)) {
-    sendFile(fallbackIndex);
-    return;
-  }
-  res.writeHead(503, { "Content-Type": "text/html; charset=utf-8" });
-  res.end("<h1>织机智造 Web 端尚未构建</h1><p>请在 web/ 目录运行 npm run build。</p>");
+  sendShell();
 }
 
 /**

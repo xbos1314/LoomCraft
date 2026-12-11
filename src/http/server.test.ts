@@ -35,7 +35,8 @@ describe('登录凭证信封接线', () => {
     expect(serverSource).toContain('parsedUrl.pathname === "/auth/pubkey"');
     expect(serverSource).toContain('openCredentialEnvelope({ kid: body.kid, credential: body.credential })');
     expect(serverSource).toContain('code: "ENCRYPTION_REQUIRED"');
-    expect(serverSource).toContain('injectCredentialKeys(raw)');
+    // 注入走静态资源管线的 transform 钩子，这样 ETag 基于注入后的内容
+    expect(serverSource).toContain('transform: injectCredentialKeys');
   });
 
   it('会话 Cookie 与安全头按连接类型决定', () => {

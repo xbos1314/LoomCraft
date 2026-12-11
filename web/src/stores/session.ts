@@ -303,9 +303,18 @@ export function connectWs(): void {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${proto}//${location.host}/ws?token=${encodeURIComponent(sessionStore.token)}`;
+  const url = `${proto}//${location.host}/ws`;
   sessionStore.wsStatus = 'connecting';
-  ws = new WebSocket(url);
+  // The token rides in the subprotocol list: browsers cannot set headers on a
+  // WebSocket handshake, and a query string would land in every access log.
+  // `lc.v1` is the marker the server echoes back on the 101 response.
+  try {
+    ws = new WebSocket(url, ['lc.v1', `lc.token.${sessionStore.token}`]);
+  } catch {
+    // A token containing characters outside the subprotocol token set would
+    // throw here; fall back rather than leaving the console without a socket.
+    ws = new WebSocket(`${url}?token=${encodeURIComponent(sessionStore.token)}`);
+  }
 
   ws.onopen = () => {
     sessionStore.wsStatus = 'connected';

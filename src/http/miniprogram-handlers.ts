@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireAuth, parseBody, sendJson, getMimeTypeFromFileName } from './server.js';
 import { UPLOAD_BODY_LIMIT, readBody } from './body-limit.js';
+import { sendStaticAsset } from './static-assets.js';
 import type { ParsedUrl, RequestContext } from './server.js';
 import { logger } from '../util/logger.js';
 import * as miniprogramDB from '../db/miniprograms.js';
@@ -921,7 +922,7 @@ export async function handleMiniprogramCustomApiRequest(
 
 export async function handleMiniprogramPublic(
   res: http.ServerResponse,
-  _req: http.IncomingMessage,
+  req: http.IncomingMessage,
   parsedUrl: ParsedUrl,
 ): Promise<void> {
   const appId = extractAppIdFromPublicPath(parsedUrl.pathname);
@@ -964,8 +965,14 @@ export async function handleMiniprogramPublic(
     res.end('<h1>Project build artifact missing</h1>');
     return;
   }
-  res.writeHead(200, { 'Content-Type': getMimeTypeFromFileName(safeFile) });
-  res.end(fs.readFileSync(safeFile));
+  // Same reasoning as the project preview route: rebuilt in place, no content
+  // hash in the name, so a short TTL with a validator instead of no caching.
+  if (sendStaticAsset(req, res, safeFile, {
+    contentType: getMimeTypeFromFileName(safeFile),
+    cacheControl: 'public, max-age=3600',
+  })) return;
+  res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end('<h1>Project build artifact missing</h1>');
 }
 
 export function generateMiniprogramAppId(): string {

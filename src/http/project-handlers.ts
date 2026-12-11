@@ -20,6 +20,7 @@ import {
   publishAgentActivity,
 } from '../agent/activity-publisher.js';
 import { verifyAuthToken } from '../auth/token.js';
+import { sendStaticAsset } from './static-assets.js';
 import {
   dispatchMiniprogramContextToAgent,
   dispatchMiniprogramCreateToAgent,
@@ -459,16 +460,13 @@ export async function handleProjectCoverGet(
     return;
   }
 
-  res.writeHead(200, {
-    'Content-Type': 'image/jpeg',
-    'Content-Length': String(coverMeta.size),
-    'Cache-Control': 'public, max-age=300',
-  });
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
-  }
-  fs.createReadStream(coverMeta.filePath).pipe(res);
+  // Cover images are regenerated on rebuild, so a short TTL plus an ETag keeps
+  // the plaza list cheap without pinning a stale screenshot.
+  if (sendStaticAsset(req, res, coverMeta.filePath, {
+    contentType: 'image/jpeg',
+    cacheControl: 'public, max-age=300',
+  })) return;
+  sendJson(res, 404, { code: 4004, error: 'Cover thumbnail not ready yet' });
 }
 
 // ============ Create Project (MiniApp or MiniGame, AI or Instant Template, or from PRD Document) ============
@@ -1844,9 +1842,10 @@ export async function handleProjectRuntimePublic(
     // SPA history fallback if file missing and no extension
     const fallbackIndex = path.join(distBase, 'index.html');
     if (!path.extname(relative) && fs.existsSync(fallbackIndex)) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(fs.readFileSync(fallbackIndex));
-      return;
+      if (sendStaticAsset(req, res, fallbackIndex, {
+        contentType: 'text/html; charset=utf-8',
+        cacheControl: 'no-cache',
+      })) return;
     }
     sendBrandHtml(res, 404, '构建产物缺失', '请先在项目管理中执行构建后再访问。');
     return;
@@ -1857,8 +1856,13 @@ export async function handleProjectRuntimePublic(
     void miniprogramDB.incrementMiniprogramViewCount(appId);
   }
 
-  res.writeHead(200, { 'Content-Type': getMimeTypeFromFileName(safeFile) });
-  res.end(fs.readFileSync(safeFile));
+  // Built artifacts are rebuilt in place, so their names carry no content hash.
+  // A short TTL plus ETag still removes the repeat download on every navigation.
+  if (sendStaticAsset(req, res, safeFile, {
+    contentType: getMimeTypeFromFileName(safeFile),
+    cacheControl: 'public, max-age=3600',
+  })) return;
+  sendBrandHtml(res, 404, '构建产物缺失', '请先在项目管理中执行构建后再访问。');
 }
 
 // ============ LoomGame Built-in SDK Endpoints ============

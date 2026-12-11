@@ -351,7 +351,13 @@ location / {
 
 ### 压缩与缓存
 
-nginx 的 `gzip_types` 默认只含 `text/html`，不加配置时 HTML 会被压缩、JS/CSS 不会。实测主包 `web/dist/assets/index-*.js` 为 822 KB，gzip 后 258 KB（−69%），CSS 从 154 KB 到 24 KB（−84%）。在 `http` 段或站点 `server` 段加上：
+静态资源由服务进程自己处理，反代不做也已经是压缩 + 可缓存的：
+
+- **预压缩**：`/web/` 下的 JS/CSS 在首次读取时生成 brotli(q5) 与 gzip(6) 两份副本并驻留内存，按 `Accept-Encoding` 选择。主包 822 KB → **235 KB**（brotli，−72%），CSS 154 KB → 25 KB。生成一次约 28 ms，之后不再重复。
+- **ETag + 304**：带 `If-None-Match` 的二次请求返回 `304` 与 0 字节。文件名带内容 hash 的 `/assets/*` 使用 `Cache-Control: public, max-age=31536000, immutable`，浏览器在有效期内连条件请求都不发；`/vendor/*` 无 hash，用 7 天 TTL 配合 ETag；`index.html` 是 `no-cache`，每次校验、命中即 304。
+- **不再每请求读盘**：原先每个静态请求都会 `readFileSync` 整个 822 KB 并阻塞事件循环，现在文件内容（含压缩副本）缓存在内存，只在 mtime/size 变化时重读。
+
+反代侧再加 gzip 是**兜底**，对 API 的 JSON 响应仍然有用（服务端只压缩静态资源）。nginx 的 `gzip_types` 默认只含 `text/html`，所以不配的话 HTML 会压、JS/CSS 不会——如果哪天直连上游端口，就是这个症状：
 
 ```nginx
 gzip on;
@@ -369,8 +375,9 @@ gzip_types text/plain text/css application/json application/javascript
 验证：
 
 ```bash
-curl -sI -H "Accept-Encoding: gzip" https://<域名>/web/assets/<hash>.js | grep -i content-encoding
-# 期望输出 content-encoding: gzip
+curl -sI -H "Accept-Encoding: gzip, br" https://<域名>/web/assets/<hash>.js \
+  | grep -iE "content-encoding|cache-control|etag"
+# 期望 content-encoding 为 br 或 gzip，cache-control 含 immutable，且有 etag
 ```
 
 ### 启用 TLS（推荐）
