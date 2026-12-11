@@ -277,7 +277,7 @@
       </div>
     </div>
 
-    <AgentPetWidget v-if="!sessionStore.keynoteMode" />
+    <AgentPetWidget v-if="!sessionStore.keynoteMode" @open-session="openStudioWithTarget" />
   </div>
 </template>
 

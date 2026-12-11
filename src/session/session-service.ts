@@ -28,6 +28,8 @@ export interface SessionSummary extends SessionRecord {
   messageCount: number;
   lastMessageAt: number;
   preview: string;
+  /** `inbound` = the human, `outbound` = the agent. Empty when unknown. */
+  lastDirection: string;
   /** Any session of the agent currently runs a turn. */
   busy: boolean;
   /** This exact conversation is running a turn. */
@@ -208,6 +210,7 @@ export async function listSessionSummaries(params: {
       messageCount: stat?.count ?? 0,
       lastMessageAt: stat?.lastAt ?? row.updatedAt,
       preview: stat?.preview ?? '',
+      lastDirection: stat?.lastDirection ?? '',
       busy: running,
       running,
     };

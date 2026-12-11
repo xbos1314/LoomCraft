@@ -43,6 +43,8 @@ function serialize(session: SessionSummary) {
     message_count: session.messageCount,
     last_message_at: session.lastMessageAt,
     preview: session.preview,
+    /** `inbound` = the human, `outbound` = the agent. Lets clients label a preview. */
+    last_direction: session.lastDirection,
     busy: session.busy,
     running: session.running,
     created_at: session.createdAt,
@@ -121,7 +123,7 @@ export async function handleSessionCreate(
     });
     const summaries = await listSessionSummaries({ accountId, agentId, status: 'all' });
     const summary = summaries.find((item) => item.id === session.id);
-    sendJson(res, 200, { code: 0, data: { session: summary ? serialize(summary) : serialize({ ...session, messageCount: 0, lastMessageAt: session.updatedAt, preview: '', busy: false, running: false }) } });
+    sendJson(res, 200, { code: 0, data: { session: summary ? serialize(summary) : serialize({ ...session, messageCount: 0, lastMessageAt: session.updatedAt, preview: '', lastDirection: '', busy: false, running: false }) } });
   } catch (err) {
     handleSessionError(res, err);
   }
