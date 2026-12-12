@@ -64,6 +64,8 @@ export interface ToolExecutionContext {
 | `transcribe_audio` | 语音转文本，路径限制在本人上传/语音/工作区 | ✅ | ✅ |
 | `web_search` / `web_fetch` | 需 `.env` 配置 Search Key；`web_fetch` 拦截 `127.0.0.0/8`、`10.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1` | ⚙️ 开关，默认关 | ⚙️ 同左 |
 | `browser_fetch` | 无头 Chrome 渲染 JS 页面后转 Markdown；主文档走 DNS 校验，页面内每个子资源再经 `isPrivateHost` 逐条拦截；每次抓取独立 context，不复用登录态 | ⚙️ 检测到 Chrome 即启用 | ⚙️ 同左 |
+| `download_file` | 二进制下载；20MB 上限、类型白名单（拒 HTML/SVG）、重定向逐跳 DNS 校验；**默认落工作区（用户不可见）**，`target=storage` 才进账号存储并生成图片气泡——下载与展示是两个决定 | ⚙️ 默认启用 | ⚙️ 同左 |
+| `workspace_file` | 工作区 CRUD：`list` / `read` / `write` / `delete` / `restore` / `purge` / `send`，根闭包在 `ctx.workspaceDir`；`send` 是唯一的「发给用户」出口（图片走气泡、SVG 不渲染）；`SOUL.md`、`AGENTS.md`、`IDENTITY.md`、`MEMORY.md` 与 `memory/` 只读；删除移入 `.trash/` 而非 `unlink`，`restore` 可还原（默认回原位，目标已存在需 `overwrite`，被覆盖的也入回收站），`purge` 才真正 `rmSync` 且只能作用于 `.trash` 内；文本 1MB 上限；`.trash/` 自动清扫（默认 TTL 7 天 + 总量 100MB 上限，超限按最旧优先删），避免「删除只是搬家」导致磁盘只增不减 | ⚙️ 默认启用 | ⚙️ 同左 |
 | `admin_exec` | 受审计的受限命令执行 | ❌ 不可见 | ⚙️ 仅 `LOOMCRAFT_ALLOW_ADMIN_EXEC=true` |
 
 ### 2.1 `loomcraft_miniprogram` 的文件操作

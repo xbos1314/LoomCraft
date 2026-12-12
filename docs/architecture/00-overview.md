@@ -108,6 +108,8 @@ flowchart TB
 | 命名与端口 | 包名 `loomcraft`，数据目录 `~/.loomcraft`，默认端口 `9888`，Web 开发端口 `5278` | `package.json`、`src/config/env.ts` |
 | 联网工具 | `.env` 开关控制，默认关闭；`web_fetch` 内置内网地址拦截 | `src/engine/tools/builtin-tools.ts` |
 | 无头浏览器 | 检测到本机 Chrome 时注入 `browser_fetch`，复用系统 Chrome 不下载 Chromium；子资源逐个过私网拦截 | `src/engine/tools/browser-tool.ts` |
+| 工作区文件 | `workspace_file` 提供 `list/read/write/delete/restore/purge/send`，根闭包为智能体工作区；身份文件与 `memory/` 只读，删除入 `.trash/`（可还原、可彻底删除，按 TTL 与容量上限自动清扫）；`send` 才是发给用户的出口 | `src/engine/tools/workspace-tool.ts` |
+| 二进制下载 | `download_file` 默认落工作区（用户不可见），`target=storage` 才进账号存储并发图片气泡；20MB 上限、类型白名单、重定向逐跳校验 | `src/engine/tools/download-tool.ts` |
 | 语音转写 | 优先 `.env` 配置的 Whisper 兼容接口，其次本机 Whisper，最后回退到支持音频输入的多模态模型 | `src/engine/asr/transcriber.ts` |
 | 宿主机命令 | 默认对所有角色关闭；仅 `super_admin` 且 `LOOMCRAFT_ALLOW_ADMIN_EXEC=true` 时注入受审计的 `admin_exec` | `src/engine/tools/builtin-tools.ts` |
 | 记忆检索 | `MEMORY.md` + `memory/*.md` + 本地全文索引，零外部向量库依赖 | `src/engine/memory/memory-store.ts` |

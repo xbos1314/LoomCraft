@@ -41,7 +41,7 @@ export type TraceToolCategory =
   | 'search' // 列目录、记忆检索、联网搜索
   | 'build' // 校验、构建、发布、导出 Word/封面
   | 'command' // admin_exec 宿主机命令
-  | 'web' // web_fetch 抓网页
+  | 'web' // web_fetch / browser_fetch 抓网页
   | 'media' // ASR 语音转写、TTS 语音合成
   | 'memory' // 长期记忆读取/追加
   | 'other';

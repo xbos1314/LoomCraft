@@ -111,9 +111,14 @@ export function sanitizeHostPaths(text: string): string {
   out = out.replace(new RegExp(`${escapeRegExp(homeDir)}/`, 'g'), '~/');
 
   // Collapse artifacts left by the replacements (`//app/x.vue`, ` /app/x.vue`).
+  // `https://` is masked first: the collapse rules below would otherwise eat the
+  // protocol separator and render the card as `https:example.com`.
+  const protocol = '\u0000proto\u0000';
+  out = out.replace(/:\/\//g, protocol);
   out = out.replace(/[/\\]{2,}/g, '/');
   out = out.replace(/(^|[\s"'([{=:,])\/+([A-Za-z0-9_.-]+\/)/g, '$1$2');
   out = out.replace(/(^|[\s"'([{=:,])\/+([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)/g, '$1$2');
+  out = out.split(protocol).join('://');
   return out;
 }
 
@@ -463,6 +468,79 @@ function shapeGeneric(toolName: string, args: Record<string, unknown>): ToolShap
       return { category: 'search', title: '联网搜索', target: str(args, 'query') };
     case 'web_fetch':
       return { category: 'web', title: '抓取网页', target: stripUrlSecrets(str(args, 'url')) };
+    case 'browser_fetch':
+      return {
+        category: 'web',
+        title: '浏览器渲染页面',
+        target: stripUrlSecrets(str(args, 'url')),
+      };
+    case 'download_file': {
+      // `target=storage` is the "send it to the user" variant; the default stays quiet.
+      const fileName = basenameOf(str(args, 'path') || str(args, 'file_name'));
+      return {
+        category: 'write',
+        title: str(args, 'target') === 'storage' ? '下载并发送文件' : '下载文件',
+        target: fileName || stripUrlSecrets(str(args, 'url')),
+        files: fileName ? [fileSummary(fileName, 'write')] : undefined,
+      };
+    }
+    case 'workspace_file': {
+      const action = str(args, 'action') || 'list';
+      const relPath = toLogicalPath(str(args, 'path')) || '';
+      const isTrashPath = relPath.split('/')[0] === '.trash';
+      switch (action) {
+        case 'read':
+          return {
+            category: 'read',
+            title: '读取工作区文件',
+            target: relPath,
+            files: relPath ? [fileSummary(relPath, 'read', lineRangeFrom(args) ? { lineRange: lineRangeFrom(args) } : {})] : undefined,
+          };
+        case 'write':
+          return {
+            category: 'write',
+            title: '写入工作区文件',
+            target: relPath,
+            files: relPath ? [fileSummary(relPath, 'write')] : undefined,
+          };
+        case 'delete':
+          return {
+            category: 'delete',
+            title: '移入回收站',
+            target: relPath,
+            files: relPath ? [fileSummary(relPath, 'delete')] : undefined,
+          };
+        case 'restore': {
+          // Show where it goes back to, not the batch id it came out of.
+          const inner = relPath.replace(/^\.trash\/[^/]+\//, '');
+          return {
+            category: 'write',
+            title: '从回收站还原',
+            target: toLogicalPath(str(args, 'restore_to')) || inner,
+          };
+        }
+        case 'purge':
+          return {
+            category: 'delete',
+            // Purge is the only destructive path, so the card must not look like a
+            // reversible delete.
+            title: isTrashPath ? '彻底删除回收站内容' : '彻底删除',
+            target: isTrashPath ? relPath : '.trash',
+          };
+        case 'send':
+          return {
+            category: 'write',
+            title: '把工作区文件发给用户',
+            target: relPath,
+          };
+        default:
+          return {
+            category: 'search',
+            title: '查看工作区目录',
+            target: isTrashPath ? '回收站' : relPath || '工作区',
+          };
+      }
+    }
     case 'transcribe_audio': {
       const fileName = basenameOf(str(args, 'file_path') || str(args, 'filePath') || str(args, 'file_name'));
       return { category: 'media', title: '语音转文字', target: fileName || '音频文件' };

@@ -9,6 +9,8 @@ import { toolError, toolOk, type LoomToolDefinition, type ToolExecutionContext }
 import { logger } from '../../util/logger.js';
 import { createAsrTool, isAsrConfigured } from './asr-tool.js';
 import { createBrowserFetchTool, isBrowserAvailable } from './browser-tool.js';
+import { createDownloadFileTool, isDownloadEnabled } from './download-tool.js';
+import { createWorkspaceFileTool, isWorkspaceFileEnabled } from './workspace-tool.js';
 import { createTtsTool } from './tts-tool.js';
 
 /**
@@ -411,6 +413,11 @@ export interface BuiltinToolOptions {
   web?: boolean;
   /** D5-b: headless-browser rendering for JS-heavy pages, on when Chrome is installed. */
   browser?: boolean;
+  /** D5-c: binary asset download, on unless LOOMCRAFT_DOWNLOAD_ENABLED=false. */
+  download?: boolean;
+  /** D5-d: workspace CRUD with a real trash (list/read/write/delete/restore/purge/send),
+   *  on unless LOOMCRAFT_WORKSPACE_ENABLED=false. */
+  workspaceFile?: boolean;
   /** D6: speech-to-text, on when a remote endpoint or the on-box whisper exists. */
   asr?: boolean;
   /** D6-b: text-to-speech, on when a MiniMax TTS key is configured. */
@@ -422,6 +429,7 @@ export interface BuiltinToolOptions {
 export function createBuiltinTools(options: BuiltinToolOptions = {}): LoomToolDefinition<any>[] {
   const web = options.web ?? getWebSearchConfig().enabled;
   const browser = options.browser ?? isBrowserAvailable();
+  const download = options.download ?? isDownloadEnabled();
   const asr = options.asr ?? isAsrConfigured();
   const tts = options.tts ?? getTtsConfig().enabled;
   const adminExec = options.adminExec ?? (isAdminExecAllowed());
@@ -437,6 +445,15 @@ export function createBuiltinTools(options: BuiltinToolOptions = {}): LoomToolDe
   }
   if (browser) {
     tools.push(createBrowserFetchTool());
+  }
+  if (download) {
+    tools.push(createDownloadFileTool());
+  }
+  // The workspace is the agent's own scratch directory: no external capability, so
+  // it is on by default. Off only when an operator explicitly disables it.
+  const workspaceFile = options.workspaceFile ?? isWorkspaceFileEnabled();
+  if (workspaceFile) {
+    tools.push(createWorkspaceFileTool());
   }
   if (asr) {
     tools.push(createAsrTool());

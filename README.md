@@ -97,6 +97,8 @@ sqlite3 ~/.loomcraft/messages.db \
 | `read_skill` / `memory_search` / `memory_get` / `memory_append` / `read_uploaded_file` | 渐进式技能加载、长期记忆与上传文件读取 |
 | `web_search` / `web_fetch` | 可选联网（默认关闭，需配置搜索 Key，`web_fetch` 内置 SSRF 拦截） |
 | `browser_fetch` | 可选无头浏览器渲染（检测到本机 Chrome 即启用，`LOOMCRAFT_BROWSER_ENABLED=false` 可关）：把 JS 渲染页面转成 Markdown，子资源同样过内网拦截；看不到需登录内容 |
+| `download_file` | 下载公网图片/PDF/Office/压缩包/音视频（默认启用，`LOOMCRAFT_DOWNLOAD_ENABLED=false` 可关）：**默认落智能体工作区，不打扰用户**；`target=storage` 才存入账号文件存储并把图片作为图片气泡发出；20MB 上限 + 类型白名单 + 重定向逐跳 SSRF 校验 |
+| `workspace_file` | 智能体工作区的文件操作（默认启用，`LOOMCRAFT_WORKSPACE_ENABLED=false` 可关）：`list` / `read` / `write` / `delete` / `restore` / `purge` / `send`，根固定为 `<DATA_DIR>/workspaces/<agentId>`；`send` 才是「发给用户」的动作（图片走气泡）；身份文件与 `memory/` 只读，文本 1MB 上限；删除移入 `.trash/` 后可 `restore` 还原、`purge` 彻底删除，回收站默认保留 7 天 / 上限 100MB（`LOOMCRAFT_WORKSPACE_TRASH_TTL_DAYS` / `_MAX_MB`），超限按最旧优先清理 |
 | `transcribe_audio` | 可选语音转文字（远端 Whisper 兼容端点优先，未配置时用本机 `whisper` 模型；路径限制在账号存储/工作区内） |
 | `tts_synthesize` | 可选语音合成（MiniMax `speech-2.8-hd`，配置 `LOOMCRAFT_TTS_API_KEY` 后注入；产物以 `content_type: "audio"` 语音气泡自动发到对话，音频落账号文件存储） |
 | `admin_exec` | 可选宿主机 Shell（默认关闭，仅 `super_admin` + `LOOMCRAFT_ALLOW_ADMIN_EXEC=true`） |

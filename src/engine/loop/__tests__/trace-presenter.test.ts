@@ -169,6 +169,37 @@ describe('presentToolCallStart — other built-in tools', () => {
     expect(tts.category).toBe('media');
     expect(tts.target).toContain('zh-CN-Xiaoxiao');
   });
+
+  it('labels the fetch, download and workspace tools instead of falling back to 调用 xxx', async () => {
+    const browser = await presentToolCallStart('browser_fetch', JSON.stringify({ url: 'https://example.com/a?token=abc' }));
+    expect(browser).toMatchObject({ category: 'web', title: '浏览器渲染页面' });
+    expect(browser.target).toBe('https://example.com/a?token=***');
+
+    const quiet = await presentToolCallStart('download_file', JSON.stringify({ url: 'https://x.test/p.png', path: 'pics/p.png' }));
+    expect(quiet).toMatchObject({ category: 'write', title: '下载文件', target: 'p.png' });
+
+    const loud = await presentToolCallStart('download_file', JSON.stringify({ url: 'https://x.test/p.png', target: 'storage' }));
+    expect(loud.title).toBe('下载并发送文件');
+  });
+
+  it('maps every workspace_file action to an honest card', async () => {
+    const start = (args: Record<string, unknown>) => presentToolCallStart('workspace_file', JSON.stringify(args));
+
+    expect(await start({ action: 'list' })).toMatchObject({ category: 'search', target: '工作区' });
+    expect(await start({ action: 'read', path: 'notes/plan.md' })).toMatchObject({ category: 'read', target: 'notes/plan.md' });
+    expect(await start({ action: 'write', path: 'notes/plan.md' })).toMatchObject({ category: 'write', title: '写入工作区文件' });
+    expect(await start({ action: 'delete', path: 'pics/p.png' })).toMatchObject({ category: 'delete', title: '移入回收站' });
+    expect(await start({ action: 'restore', path: '.trash/2026-12-12T04-10-57-743Z/pics' })).toMatchObject({
+      title: '从回收站还原',
+      target: 'pics',
+    });
+    // Purge is the only irreversible action: it must never share the delete card.
+    expect(await start({ action: 'purge', path: '.trash/2026-12-12T04-10-57-743Z/pics' })).toMatchObject({
+      category: 'delete',
+      title: '彻底删除回收站内容',
+    });
+    expect(await start({ action: 'send', path: 'pics/p.png' })).toMatchObject({ title: '把工作区文件发给用户' });
+  });
 });
 
 describe('presentToolCallResult — summaries', () => {
