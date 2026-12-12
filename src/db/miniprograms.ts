@@ -665,6 +665,27 @@ export async function queryAllMiniprograms(params: QueryMiniprogramsParams = {})
   });
 }
 
+/**
+ * 按品类统计某账号的作品数量。
+ *
+ * 只做一次 `GROUP BY` 聚合，不把作品行读出来——Studio 推荐位每开一次首屏就要用它
+ * 算亲和度，读全表在这里是不必要的开销。
+ */
+export async function countMiniprogramsByKind(accountId: string): Promise<Partial<Record<ProjectKind, number>>> {
+  return withDb((database) => {
+    const result = database.exec(
+      `SELECT kind, COUNT(*) AS total FROM miniprograms WHERE account_id = ? GROUP BY kind`,
+      [accountId],
+    );
+    const counts: Partial<Record<ProjectKind, number>> = {};
+    for (const row of result[0]?.values ?? []) {
+      const kind = normalizeProjectKind(row[0]);
+      counts[kind] = (counts[kind] ?? 0) + Number(row[1] ?? 0);
+    }
+    return counts;
+  });
+}
+
 export async function updateMiniprogram(appId: string, updates: UpdateMiniprogramParams): Promise<Miniprogram | null> {
   return withDb((database) => {
     const setClause = ['updated_at = ?'];

@@ -789,9 +789,10 @@ onUnmounted(() => {
   overscroll-behavior: contain;
 }
 .main-area.keynote-main { padding: 20px 28px 80px; }
-.main-area.studio-main,
+.main-area.studio-main { padding: 0; overflow: hidden; }
+/* 大屏模式下工坊是全出血布局，需单独留出底部空间避让悬浮导航胶囊 */
 .main-area.studio-main.keynote-main {
-  padding: 0;
+  padding: 0 0 80px;
   overflow: hidden;
 }
 

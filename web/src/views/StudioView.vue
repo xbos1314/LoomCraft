@@ -170,25 +170,14 @@
             <h3>织机智造 · AI 智能体协同工坊</h3>
             <p>直接用自然语言指挥 AI 智能体创作全栈小程序、小游戏、数据大屏、交互式演讲 PPT、3D 展厅、动态宣传视频与云文档。</p>
             <div class="prompt-chips">
-              <button class="btn btn-sm" @click="draft = '请帮我设计并创建一个带有实时排行榜的星际避障 HTML5 小游戏'">
-                <SvgIcon name="gamepad" :size="13" />
-                <span>星际避障小游戏</span>
-              </button>
-              <button class="btn btn-sm" @click="draft = '请帮我做一份 8 页「织机智造 2026 新品发布会」交互式演讲 PPT，带实时 ECharts 趋势图表与手机遥控翻页'">
-                <SvgIcon name="presentation" :size="13" />
-                <span>交互式演讲 PPT</span>
-              </button>
-              <button class="btn btn-sm" @click="draft = '请帮我创建一个智能算力数据中心 3D 数字孪生展厅，支持热点点击聚焦与爆炸拆解视图'">
-                <SvgIcon name="box" :size="13" />
-                <span>3D 数字孪生展厅</span>
-              </button>
-              <button class="btn btn-sm" @click="draft = '请帮我制作一段 15 秒高端科技产品动态宣传视频与 9:16 竖屏营销海报'">
-                <SvgIcon name="film" :size="13" />
-                <span>动态宣传视频 / 海报</span>
-              </button>
-              <button class="btn btn-sm" @click="draft = '请帮我创建一个团队会议纪要与待办打卡小程序，支持 SQLite 持久化'">
-                <SvgIcon name="layers" :size="13" />
-                <span>团队打卡小程序</span>
+              <button
+                v-for="(chip, index) in promptChips"
+                :key="`${chip.label}-${index}`"
+                class="btn btn-sm"
+                @click="draft = chip.prompt"
+              >
+                <SvgIcon :name="chip.icon" :size="13" />
+                <span>{{ chip.label }}</span>
               </button>
             </div>
           </div>
@@ -496,33 +485,27 @@
 
         <div class="composer">
           <div ref="quickStripRef" class="composer-quick-strip" @wheel="onQuickStripWheel">
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('miniapp')">
-              <SvgIcon name="layers" :size="12" />
-              <span>按当前输入创建小程序</span>
+            <button
+              v-for="chip in COMPOSER_KIND_CHIPS"
+              :key="chip.key"
+              type="button"
+              class="btn btn-sm composer-chip-btn"
+              :class="{ 'is-kind-active': draftKind === chip.key }"
+              :aria-pressed="draftKind === chip.key"
+              :disabled="chip.key === 'doc' && creatingDoc"
+              :title="
+                draftKind === chip.key
+                  ? `已选「${chip.label}」：再点一次取消，改选其他品类会自动切换`
+                  : `选中「${chip.label}」后，在输入框写需求再发送（需求必填）`
+              "
+              @click="pickKind(chip.key)"
+            >
+              <SvgIcon :name="draftKind === chip.key ? 'check' : chip.icon" :size="12" />
+              <span>{{ chip.key === 'doc' && creatingDoc ? '正在创建文档...' : chip.label }}</span>
             </button>
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('minigame')">
-              <SvgIcon name="gamepad" :size="12" />
-              <span>按当前输入创建小游戏</span>
-            </button>
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('dashboard')">
-              <SvgIcon name="monitor" :size="12" />
-              <span>按当前输入创建数据大屏</span>
-            </button>
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('slides')">
-              <SvgIcon name="presentation" :size="12" />
-              <span>按当前输入创建演讲 PPT</span>
-            </button>
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('scene3d')">
-              <SvgIcon name="box" :size="12" />
-              <span>按当前输入创建 3D 展厅</span>
-            </button>
-            <button class="btn btn-sm composer-chip-btn" @click="quickCreate('promo')">
-              <SvgIcon name="film" :size="12" />
-              <span>按当前输入创建宣传视频</span>
-            </button>
-            <label class="btn btn-sm composer-chip-btn" style="cursor: pointer;" title="上传 Excel (.xlsx/.xls) 或 CSV 文件并由智能体生成可视化大屏">
+            <label class="btn btn-sm composer-chip-btn" style="cursor: pointer;" title="上传 Excel (.xlsx/.xls) 或 CSV 文件并由智能体生成可视化大屏（不参与品类勾选）">
               <SvgIcon name="upload" :size="12" />
-              <span>{{ uploadingDataset ? '解析数据中...' : '导入 Excel/CSV 生成大屏' }}</span>
+              <span>{{ uploadingDataset ? '解析数据中...' : '导入 Excel/CSV' }}</span>
               <input
                 type="file"
                 accept=".xlsx,.xls,.csv,.tsv,.json,.txt"
@@ -531,10 +514,6 @@
                 @change="onDatasetFilePicked"
               />
             </label>
-            <button class="btn btn-sm composer-chip-btn" :disabled="creatingDoc" @click="quickCreateDocument">
-              <SvgIcon name="file-text" :size="12" />
-              <span>{{ creatingDoc ? '正在创建文档...' : '按当前输入创建云文档' }}</span>
-            </button>
           </div>
           <div v-if="referencedDoc || pendingAttachments.length" class="composer-pending-files">
             <div v-if="referencedDoc" class="pending-file-chip pending-doc-chip">
@@ -707,11 +686,11 @@
               </button>
               <button
                 class="btn btn-primary composer-send-btn"
-                :disabled="sendingMessage || composerDisabled || (!draft.trim() && !pendingAttachments.length && !referencedDoc)"
+                :disabled="sendingMessage || composerDisabled || dispatchingKind || (!draft.trim() && !pendingAttachments.length && !referencedDoc && !draftKind)"
                 @click="sendText(isCurrentSessionBusy || hasQueueBacklog ? 'queue' : 'auto')"
               >
                 <SvgIcon name="send" :size="13" />
-                <span>{{ sendingMessage ? '发送中...' : (isCurrentSessionBusy || hasQueueBacklog ? '加入排队' : '发送指令') }}</span>
+                <span>{{ sendingMessage ? '发送中...' : (isCurrentSessionBusy || hasQueueBacklog ? '加入排队' : '发送') }}</span>
               </button>
             </div>
           </div>
@@ -1301,7 +1280,14 @@ import {
   type PickedElementContext,
   type VisualPickerController,
 } from '../utils/visualPicker';
-import { getProjectKindMeta, isWideViewportKind, normalizeProjectKind, type ProjectKind } from '../utils/projectKinds';
+import {
+  ALL_PROJECT_KINDS,
+  PROJECT_KIND_UI,
+  getProjectKindMeta,
+  isWideViewportKind,
+  normalizeProjectKind,
+  type ProjectKind,
+} from '../utils/projectKinds';
 import { forgetLastSession, getLastSession, rememberLastSession } from '../utils/session-storage';
 import { api, sessionList } from '../api/client';
 import {
@@ -1349,6 +1335,35 @@ const models = ref<any[]>([]);
 const selectedModel = ref('');
 const messages = ref<any[]>([]);
 const draft = ref('');
+
+interface PromptChip {
+  icon: string;
+  label: string;
+  prompt: string;
+}
+
+/**
+ * 推荐位只渲染服务端结果：不再预置静态 chip。
+ * 预置会让刷新时先闪一组固定项、拿到接口结果后再被替换，视觉上是一次跳动，
+ * 且容易让人误以为推荐位是写死的。接口失败时保持空行（容器已预留高度，不会顶动下方布局）。
+ */
+const promptChips = ref<PromptChip[]>([]);
+
+/** 拉取服务端推荐；失败就保持空白，不打断首屏。 */
+async function loadPromptChips(): Promise<void> {
+  try {
+    const res = await api.studioSuggestions();
+    const items = Array.isArray(res?.items) ? res.items : [];
+    if (!items.length) return;
+    promptChips.value = items.map((item) => ({
+      icon: item.icon || 'sparkles',
+      label: item.label,
+      prompt: item.prompt,
+    }));
+  } catch {
+    // 静默失败：留空即可，不回填静态项
+  }
+}
 const msgBox = ref<HTMLElement | null>(null);
 const quickStripRef = ref<HTMLElement | null>(null);
 const attachInputRef = ref<HTMLInputElement | null>(null);
@@ -2313,10 +2328,25 @@ const currentSessionTitle = computed(() =>
   currentSession.value?.title || (currentSessionId.value ? '未命名会话' : '新会话'),
 );
 const composerDisabled = computed(() => currentSessionArchived.value || sessionsLoading.value);
+/** 与后端 `POST /api/projects/create` 的校验保持一致，避免拦不住时收到 400。 */
+const MIN_REQUIREMENT_LENGTH = 6;
+const draftKindLabel = computed(() => {
+  const kind = draftKind.value;
+  if (!kind) return '';
+  return kind === 'doc' ? '云文档' : PROJECT_KIND_UI[kind].label;
+});
+
 const composerPlaceholder = computed(() => {
   if (currentSessionArchived.value) return '该会话已归档，取消归档后才能继续对话';
   if (isCurrentSessionBusy.value) {
     return '智能体处理中：按 Enter 加入排队，或点击「立即引导」中途纠偏（Ctrl / Cmd + Enter 换行）...';
+  }
+  const kind = draftKind.value;
+  if (kind) {
+    const guide = kind === 'doc'
+      ? '描述你想让 AI 撰写的文档主题'
+      : PROJECT_KIND_UI[kind].defaultPromptPlaceholder;
+    return `${guide}（已选「${draftKindLabel.value}」，先描述需求再按 Enter 创建；再点一次该品类可取消）...`;
   }
   const doc = referencedDoc.value;
   if (doc) {
@@ -3636,9 +3666,21 @@ async function sendText(deliveryMode: 'auto' | 'queue' | 'steer' = 'auto') {
   const rawText = draft.value.trim();
   const refDoc = referencedDoc.value;
   const queued = [...pendingAttachments.value];
-  if ((!rawText && queued.length === 0 && !refDoc) || !selectedAgentId.value || sendingMessage.value) return;
+  // 勾选了品类时走构建接口；但描述不能为空——空描述会让智能体拿模板当需求直接开工。
+  const kindDispatch = deliveryMode !== 'steer' && draftKind.value !== null;
+  if (kindDispatch && !rawText && !refDoc) {
+    showToast(`请先描述你想创建的${draftKindLabel.value}（至少 ${MIN_REQUIREMENT_LENGTH} 个字），再发送`, 'info');
+    void nextTick(() => composerTextareaRef.value?.focus());
+    return;
+  }
+  if ((!rawText && queued.length === 0 && !refDoc && !kindDispatch) || !selectedAgentId.value || sendingMessage.value) return;
   if (composerDisabled.value) {
     showToast('该会话已归档，取消归档后才能继续对话', 'info');
+    return;
+  }
+  if (kindDispatch) {
+    // 品类派发走独立的构建接口，不进入对话发送队列（也不适用于「立即引导」）。
+    await dispatchDraftKind();
     return;
   }
 
@@ -3756,18 +3798,56 @@ function stopAgent() {
 }
 
 
-async function quickCreate(kind: ProjectKind) {
-  const prompt = draft.value.trim();
-  const refDoc = referencedDoc.value;
-  if (!refDoc && prompt.length < 6) {
-    showToast('请先在输入框写一句需求描述或粘贴数据（至少 6 字），或先引用一份云文档', 'error');
-    return;
+/** 输入框上方的品类勾选条：单选语义，Excel/CSV 导入属于输入来源，不参与勾选。 */
+type ComposerKind = ProjectKind | 'doc';
+
+const COMPOSER_KIND_CHIPS: Array<{ key: ComposerKind; icon: string; label: string }> = [
+  ...ALL_PROJECT_KINDS.map((kind) => ({
+    key: kind as ComposerKind,
+    icon: PROJECT_KIND_UI[kind].icon,
+    label: PROJECT_KIND_UI[kind].label,
+  })),
+  { key: 'doc', icon: 'file-text', label: '云文档' },
+];
+
+/** 当前勾选的品类；null 表示普通对话（不指定品类）。 */
+const draftKind = ref<ComposerKind | null>(null);
+
+function pickKind(kind: ComposerKind): void {
+  draftKind.value = draftKind.value === kind ? null : kind;
+  composerTextareaRef.value?.focus();
+}
+
+/** 勾选了品类时，发送即派发对应构建/文档任务，而不是普通对话。 */
+const dispatchingKind = ref(false);
+async function dispatchDraftKind(): Promise<void> {
+  const kind = draftKind.value;
+  if (!kind || dispatchingKind.value) return;
+  dispatchingKind.value = true;
+  try {
+    const ok = kind === 'doc' ? await quickCreateDocument() : await quickCreate(kind);
+    if (ok) draftKind.value = null;
+  } finally {
+    dispatchingKind.value = false;
   }
+}
+
+async function quickCreate(kind: ProjectKind): Promise<boolean> {
+  const draftText = draft.value.trim();
+  const refDoc = referencedDoc.value;
+  // 勾选品类只是指定「做成什么」，需求仍必须由用户给出；
+  // 空描述不派发，避免智能体把模板/占位语当成真需求直接开工。
+  if (!refDoc && draftText.length < MIN_REQUIREMENT_LENGTH) {
+    showToast(`请先在输入框描述你想创建的${getProjectKindMeta(kind).aiLabel}（至少 ${MIN_REQUIREMENT_LENGTH} 个字）`, 'error');
+    void nextTick(() => composerTextareaRef.value?.focus());
+    return false;
+  }
+  const prompt = draftText;
   try {
     const label = ` ${getProjectKindMeta(kind).aiLabel}`;
     const docName = refDoc ? getDocDisplayName(refDoc) : '';
     const finalPrompt = refDoc
-      ? (prompt ? `请基于云文档《${docName}》完成${label}开发与构建。\n\n补充需求：\n${prompt}` : `请基于云文档《${docName}》完成${label}开发与构建`)
+      ? (draftText ? `请基于云文档《${docName}》完成${label}开发与构建。\n\n补充需求：\n${draftText}` : `请基于云文档《${docName}》完成${label}开发与构建`)
       : prompt;
     const payload: Record<string, any> = {
       kind,
@@ -3801,8 +3881,10 @@ async function quickCreate(kind: ProjectKind) {
     } else {
       setTimeout(loadProjects, 3000);
     }
+    return true;
   } catch (err: any) {
     showToast(err?.message || '派发失败', 'error');
+    return false;
   }
 }
 
@@ -3856,22 +3938,26 @@ function buildDocTitleFromPrompt(prompt: string): string {
   return `AI云文档_${stamp}.md`;
 }
 
-async function quickCreateDocument() {
-  const prompt = draft.value.trim();
-  if (prompt.length < 6) {
-    showToast('请先在输入框写一句云文档需求描述（至少 6 字）', 'error');
-    return;
+async function quickCreateDocument(): Promise<boolean> {
+  if (creatingDoc.value) return false;
+  const draftText = draft.value.trim();
+  // 同 quickCreate：必须由用户给出文档需求，空描述不派发。
+  if (draftText.length < MIN_REQUIREMENT_LENGTH) {
+    showToast(`请先在输入框描述这份云文档要写什么（至少 ${MIN_REQUIREMENT_LENGTH} 个字）`, 'error');
+    void nextTick(() => composerTextareaRef.value?.focus());
+    return false;
   }
+  const prompt = draftText;
   const agentId = selectedAgentId.value || 'nova';
   creatingDoc.value = true;
   try {
-    const fileName = buildDocTitleFromPrompt(prompt);
+    const fileName = buildDocTitleFromPrompt(draftText);
     const titleText = fileName.replace(/\.md$/i, '');
-    const initialMarkdown = `# ${titleText}\n\n## 需求说明\n\n${prompt}\n\n> 请根据以上需求说明撰写完整、结构清晰的 Markdown 文档，并直接替换写入本文件。\n`;
+    const initialMarkdown = `# ${titleText}\n\n## 需求说明\n\n${draftText}\n\n> 请根据以上需求说明撰写完整、结构清晰的 Markdown 文档，并直接替换写入本文件。\n`;
     const created = await api.createDocument({
       file_name: fileName,
       agent_id: agentId,
-      summary: prompt.slice(0, 120),
+      summary: draftText.slice(0, 120),
       folder: '默认目录',
       content: initialMarkdown,
     });
@@ -3891,8 +3977,10 @@ async function quickCreateDocument() {
       prompt,
     });
     showToast(`已创建云文档「${created.fileName || created.file_name || fileName}」并派发智能体撰写`, 'success');
+    return true;
   } catch (err: any) {
     showToast(err?.message || '创建云文档失败', 'error');
+    return false;
   } finally {
     creatingDoc.value = false;
   }
@@ -4146,6 +4234,7 @@ onMounted(async () => {
   document.addEventListener('click', onDocClickForAgentPicker);
   const seq = ++sessionSwitchSeq;
   void ensureDownloadToken();
+  void loadPromptChips();
   try {
     const [agentRes] = await Promise.all([api.agents(), loadProjects(), loadDocuments()]);
     agents.value = agentRes.agents || [];
@@ -4830,6 +4919,21 @@ onUnmounted(() => {
   font-size: 12px;
   line-height: 1.3;
 }
+/* 品类勾选态：与 .btn-brand 同一套配色，避免再多一组色值 */
+.composer-chip-btn.is-kind-active {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(99, 102, 241, 0.55);
+  color: #a5b4fc;
+  font-weight: 600;
+}
+.composer-chip-btn.is-kind-active:hover {
+  background: rgba(99, 102, 241, 0.24);
+  border-color: var(--brand-1);
+}
+[data-theme='light'] .composer-chip-btn.is-kind-active {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
 .composer-pending-files {
   display: flex;
   align-items: center;
@@ -5308,7 +5412,24 @@ onUnmounted(() => {
 .studio-iframe.mobile { width: 380px; max-width: 100%; height: 100%; }
 .welcome-box { margin: auto; text-align: center; max-width: 440px; padding: 24px; color: var(--text-secondary); }
 .welcome-box h3 { color: var(--text-primary); margin: 0 0 8px; }
-.prompt-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: flex-start;
+  gap: 8px;
+  /* 预留一行 chip 的高度：推荐项是异步到达的，容器若从 0 撑开，
+     .welcome-box 的 margin:auto 会重新居中，整块欢迎语会往上跳一下。 */
+  min-height: 32px;
+  margin-top: 16px;
+}
+.prompt-chips > .btn {
+  animation: chip-fade-in 0.18s ease-out both;
+}
+@keyframes chip-fade-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
 .doc-meta-strip {
   display: flex;
   align-items: center;
@@ -5891,6 +6012,10 @@ onUnmounted(() => {
   }
   .welcome-box {
     padding: 16px 10px;
+  }
+  /* 窄屏 3 条 chip 大概率折成两行，多留一行高度防跳动 */
+  .prompt-chips {
+    min-height: 72px;
   }
   .composer {
     padding: 8px 10px 10px;

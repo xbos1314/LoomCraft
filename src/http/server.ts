@@ -40,6 +40,7 @@ import {
   handleSessionQueueGet,
   handleSessionUpdate,
 } from "./session-handlers.js";
+import { handleStudioSuggestions } from "./studio-handlers.js";
 import { handleFileSystemList } from "./filesystem-handlers.js";
 import { handleLocalFileMeta, handleLocalFileText, handleLocalFileView } from "./local-file-handlers.js";
 import { handleSystemDiskUsage, handleSystemOverview, handleSystemProcesses } from "./system-handlers.js";
@@ -388,6 +389,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         await handleModelProviderUpdate(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/api\/models\/providers\/[^/]+$/) && req.method === "DELETE") {
         await handleModelProviderDelete(res, req, parsedUrl, ctx);
+      } else if (parsedUrl.pathname === "/studio/suggestions" && req.method === "GET") {
+        await handleStudioSuggestions(res, req, ctx);
       } else if (parsedUrl.pathname === "/sessions" && req.method === "GET") {
         await handleSessionList(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname === "/sessions" && req.method === "POST") {

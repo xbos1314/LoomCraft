@@ -148,6 +148,19 @@ export const api = {
   logout: () => apiRequest<any>('/auth/logout', { method: 'POST' }),
   me: (tokenOverride?: string) => apiRequest<any>('/api/auth/me', { tokenOverride }),
 
+  // Studio
+  /**
+   * 工坊首屏推荐位。服务端只读模板 + 确定性种子，不调用模型，
+   * 所以刷新多少次都不会多花 token；同一时段内结果稳定。
+   */
+  studioSuggestions: () =>
+    apiRequest<{
+      ok: boolean;
+      slot: string;
+      source: string;
+      items: Array<{ kind: string; icon: string; label: string; prompt: string; tag?: string }>;
+    }>('/studio/suggestions'),
+
   // Dashboard & System
   overview: () => apiRequest<any>('/api/admin/overview'),
   systemOverview: () => apiRequest<any>('/system/overview'),

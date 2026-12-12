@@ -1162,9 +1162,33 @@ onUnmounted(() => {
   border-color: rgba(255, 255, 255, 0.16);
 }
 .app-body { padding: 16px; display: flex; flex-direction: column; flex: 1; gap: 10px; }
-.app-body h3 { margin: 0; font-size: 16px; }
-.app-desc { margin: 0; font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; flex: 1; }
-.app-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); gap: 6px; flex-wrap: wrap; }
+.app-body h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.app-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  /* 描述最多显示 3 行，超出以省略号截断；min-height 保证 1-3 行的卡片高度一致 */
+  flex: 0 0 auto;
+  min-height: calc(1.55em * 3);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.app-meta { margin-top: auto; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); gap: 6px; flex-wrap: wrap; }
 .inline-stat { display: inline-flex; align-items: center; gap: 4px; }
 .app-actions { display: flex; gap: 7px; margin-top: 4px; }
 .stage-btn {
