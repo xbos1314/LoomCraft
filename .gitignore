@@ -37,3 +37,6 @@ tmp/
 # Local agent workspace metadata & implementation plans (never shipped)
 .workbuddy/
 docs/plans/
+
+# Presentation decks and slides (local build artifacts, not shipped)
+presentation/
