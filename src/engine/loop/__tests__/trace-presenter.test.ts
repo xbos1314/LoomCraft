@@ -117,6 +117,34 @@ describe('presentToolCallStart — loomcraft_miniprogram file operations', () =>
     ]);
   });
 
+  it('maps import_file to a write card that names the source sandbox', async () => {
+    const fromWorkspace = await presentToolCallStart(
+      'loomcraft_miniprogram',
+      JSON.stringify({
+        action: 'import_file',
+        source: 'workspace',
+        source_path: 'downloads/cover.png',
+        path: 'app/public/assets/cover.png',
+      }),
+    );
+    expect(fromWorkspace.category).toBe('write');
+    expect(fromWorkspace.title).toBe('从工作区导入资源');
+    // 源与目的都在卡片上，读者才知道字节是从哪儿搬过来的
+    expect(fromWorkspace.target).toContain('downloads/cover.png');
+    expect(fromWorkspace.target).toContain('app/public/assets/cover.png');
+
+    const fromStorage = await presentToolCallStart(
+      'loomcraft_miniprogram',
+      JSON.stringify({
+        action: 'import_file',
+        source: 'storage',
+        source_path: '7f3c9a1e-0000-4000-8000-000000000000.png',
+        path: 'app/public/assets/user.png',
+      }),
+    );
+    expect(fromStorage.title).toBe('从账号存储导入资源');
+  });
+
   it('maps delete_file, list_files and build', async () => {
     const del = await presentToolCallStart(
       'loomcraft_miniprogram',

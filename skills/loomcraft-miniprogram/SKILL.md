@@ -14,6 +14,7 @@ description: |
 2. 创建新项目时，必须先调用 `loomcraft_miniprogram.create`。
 3. 修改已有项目时，必须先调用 `loomcraft_miniprogram.get`。
 4. **源码读写一律使用托管文件操作**：`loomcraft_miniprogram` 的 `read_file` / `write_file` / `edit_file` / `delete_file` / `batch_write_files`（传 `app_id` + 项目内相对路径）。禁止依赖宿主机 `read` / `write` / `edit` 或任何绝对路径工具。
+4.1 **图片 / 音视频 / 字体等二进制资源用 `import_file`**：`source=workspace` + 工作区相对路径（下载默认落在 `downloads/`），或 `source=storage` + `file_id`（用户上传 / `download_file target=storage` 的返回），目标写 `app/public/**`。服务端直接复制字节——**绝不要把二进制转 base64 塞进 `write_file`**：既超 token 预算，也会失真。已有同名文件默认拒绝，确认覆盖才传 `overwrite=true`。
 5. 可读写范围受服务端白名单限制：读 `app/**`、`server/**`、`README.md`；写 `app/src/**`、`app/public/**`、`app/index.html`、`server/**`；`data/`、`releases/`、`node_modules/`、`dist/`、`.git/`、`.env` 永久禁止访问。
 6. 项目技术栈固定为：Node + Vue + SQLite。
 7. 必须维护：
@@ -115,6 +116,7 @@ Content-Type: application/json
 | **改名称 / 简介 / 描述** | **`update_profile`** |
 | 改 sqlite_path / public_url 等其他元数据 | `update` |
 | 改 `app/` `server/` 代码 | 先 `create_task` → `batch_write_files` / `edit_file` → `build` → `update` → `set_ready` → `update_task` |
+| **把下载的图片 / 音频 / 字体放进项目** | **`import_file`**（`source=workspace` + `source_path=downloads/x.png`，目标 `app/public/assets/x.png`） |
 
 ### 防呆说明（平台侧已内置）
 

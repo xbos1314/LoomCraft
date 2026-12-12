@@ -20,10 +20,13 @@ import {
   batchWriteProjectFiles,
   deleteProjectFile,
   editProjectFile,
+  importProjectFile,
   readProjectFile,
   writeProjectFile,
   type ProjectFileContext,
 } from './file-ops.js';
+import { getFilePath } from '../media/fileStorage.js';
+import { PathSandboxError, assertPathWithin } from '../engine/tools/path-guard.js';
 import { payloadToToolResult, type LoomToolDefinition, type ToolExecutionContext } from '../engine/tools/types.js';
 
 interface MiniprogramToolParams {
@@ -39,6 +42,7 @@ interface MiniprogramToolParams {
     | 'edit_file'
     | 'delete_file'
     | 'batch_write_files'
+    | 'import_file'
     | 'build'
     | 'set_ready'
     | 'set_failed'
@@ -74,6 +78,9 @@ interface MiniprogramToolParams {
   auto_ready?: boolean;
   path?: string;
   content?: string;
+  source?: 'workspace' | 'storage';
+  source_path?: string;
+  overwrite?: boolean;
   start_line?: number;
   end_line?: number;
   edits?: Array<{ target: string; replacement: string }>;
@@ -93,6 +100,7 @@ const ChatClawMiniprogramSchema = Type.Object({
     Type.Literal('edit_file'),
     Type.Literal('delete_file'),
     Type.Literal('batch_write_files'),
+    Type.Literal('import_file'),
     Type.Literal('build'),
     Type.Literal('set_ready'),
     Type.Literal('set_failed'),
@@ -148,6 +156,18 @@ const ChatClawMiniprogramSchema = Type.Object({
   auto_ready: Type.Optional(Type.Boolean()),
   path: Type.Optional(Type.String()),
   content: Type.Optional(Type.String()),
+  source: Type.Optional(
+    Type.Union([Type.Literal('workspace'), Type.Literal('storage')], {
+      description:
+        'action=import_file 的源：workspace=你的工作区（下载默认落这里），storage=账号文件存储（用户上传或 download_file target=storage 的文件）',
+    }),
+  ),
+  source_path: Type.Optional(
+    Type.String({
+      description: 'action=import_file 的源路径：source=workspace 时为工作区相对路径（如 downloads/a.png），source=storage 时为 file_id',
+    }),
+  ),
+  overwrite: Type.Optional(Type.Boolean({ description: 'action=import_file 时允许覆盖已存在的目标文件' })),
   start_line: Type.Optional(Type.Number()),
   end_line: Type.Optional(Type.Number()),
   edits: Type.Optional(
@@ -204,6 +224,8 @@ async function dispatchMiniprogramAction(
       return await handleDeleteFile(params, fileCtx);
     case 'batch_write_files':
       return await handleBatchWriteFiles(params, fileCtx);
+    case 'import_file':
+      return await handleImportFile(params, fileCtx, ctx);
     case 'build':
       return await handleBuild(params, ctx);
     case 'set_ready':
@@ -226,6 +248,7 @@ async function dispatchMiniprogramAction(
 const MINIPROGRAM_TOOL_DESCRIPTION =
   'LoomCraft 智造工具：创建、查询、更新、构建并交付六大品类作品（小程序/小游戏/数据大屏/演讲 PPT/3D 展厅/宣传视频）。' +
   '【源码读写】请使用 action=read_file / write_file / edit_file / delete_file / batch_write_files 托管读写项目源码，禁止依赖宿主机绝对路径工具。' +
+  '【图片/音视频/字体等二进制资源】用 action=import_file：把工作区（source=workspace，下载默认落在 downloads/）或账号存储（source=storage + file_id）里的文件搬进 app/public/**，服务端直接复制字节，不要用 write_file 传 base64。' +
   '【极速交付】build 时传入 auto_ready=true、summary 与 task_id 可一次完成规范校验、增量构建、Worker 重载与 set_ready 发布。' +
   '【改名称/简介】请用 action=update_profile，不要用 action=create。' +
   '【数据保全】严禁删除/清空/重置 data/ 目录及数据库文件，改表必须增量 ALTER TABLE。';
@@ -1028,6 +1051,66 @@ async function handleBatchWriteFiles(params: MiniprogramToolParams, ctx: Project
     return { ok: false, error: 'files 不能为空' };
   }
   return batchWriteProjectFiles(params.app_id!, scoped, params.files);
+}
+
+/** `fileId` is `<uuid>` plus the original extension; anything else is a path escape attempt. */
+const STORAGE_FILE_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?:\.[A-Za-z0-9]{1,10})?$/;
+
+/**
+ * 把沙箱里的一个已存在文件搬进项目。
+ *
+ * 源解析必须由本层完成：工作区与项目目录同机但不同根，两者各自有独立校验，
+ * 中间没有任何一条通道能让二进制"走过去"——这条就是那条通道，且全程服务端
+ * `copyFile`，字节不经过模型上下文。
+ */
+async function handleImportFile(
+  params: MiniprogramToolParams,
+  ctx: ProjectFileContext,
+  toolCtx?: ToolExecutionContext,
+): Promise<any> {
+  const scoped = requireFileContext(params, ctx);
+  if (!params.path) return { ok: false, error: 'path 是目标文件路径（项目内相对路径，如 app/public/assets/cover.png）' };
+  const sourceKind = params.source ?? 'workspace';
+  const sourcePath = String(params.source_path || '').trim();
+  if (!sourcePath) {
+    return {
+      ok: false,
+      error:
+        sourceKind === 'storage'
+          ? 'source_path 是账号存储里的 file_id（download_file target=storage 返回值里的 file_id）'
+          : 'source_path 是工作区相对路径（download_file 默认落在 downloads/<文件名>，可先用 workspace_file list 确认）',
+    };
+  }
+
+  let absolute: string;
+  let label: string;
+  if (sourceKind === 'storage') {
+    if (!STORAGE_FILE_ID.test(sourcePath)) {
+      return { ok: false, error: `file_id 格式不合法：${sourcePath}` };
+    }
+    absolute = getFilePath(sourcePath, scoped.accountId);
+    label = `storage:${sourcePath}`;
+  } else {
+    const root = toolCtx?.workspaceDir;
+    if (!root) return { ok: false, error: '当前会话没有工作区，无法按 workspace 导入' };
+    try {
+      // 两种写法都要收：`download_file` 同时返回绝对 path 与 relative_path，
+      // 模型很可能直接抄前者；绝对路径也必须落在工作区沙箱内。
+      const candidate = path.isAbsolute(sourcePath) ? sourcePath : path.join(root, sourcePath);
+      absolute = assertPathWithin(candidate, [root]);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof PathSandboxError ? `源路径必须位于工作区内：${sourcePath}` : String(err),
+      };
+    }
+    label = `workspace:${sourcePath}`;
+  }
+
+  return importProjectFile(params.app_id!, scoped, absolute, params.path, {
+    overwrite: params.overwrite === true,
+    sourceLabel: label,
+  });
 }
 
 function requireAccountContext(

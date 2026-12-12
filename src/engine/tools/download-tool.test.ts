@@ -100,6 +100,8 @@ describe('download_file 下载与保存', () => {
     const data = result.data as Record<string, any>;
     expect(data.saved_to).toBe('workspace');
     expect(data.path).toBe(path.join(workspace, 'downloads/cover.png'));
+    // 同一次下载给出两种写法：绝对路径给人看，相对路径直接喂给 import_file
+    expect(data.relative_path).toBe('downloads/cover.png');
     expect(result.artifacts).toBeUndefined();
     // Downloading must not touch account storage: that is the "send" decision.
     expect(saver.calls).toHaveLength(0);

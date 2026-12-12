@@ -91,7 +91,7 @@ sqlite3 ~/.loomcraft/messages.db \
 
 | 工具 | 说明 |
 |---|---|
-| `loomcraft_miniprogram` | 六大品类作品创建/构建/发布 + 托管源码读写（`read_file` / `write_file` / `edit_file` / `delete_file` / `batch_write_files`） |
+| `loomcraft_miniprogram` | 六大品类作品创建/构建/发布 + 托管源码读写（`read_file` / `write_file` / `edit_file` / `delete_file` / `batch_write_files`）+ 二进制资源导入（`import_file`：从工作区或账号存储把图片/音视频/字体搬进 `app/public/`，服务端直接复制字节，不经模型上下文） |
 | `loomcraft_document` | 云文档元数据、正文读写（`read_content` / `write_content`）、Markdown → Word |
 | `loomcraft_memo` | 语音备忘管理 + 内置 ASR 转写（`transcribe`） |
 | `read_skill` / `memory_search` / `memory_get` / `memory_append` / `read_uploaded_file` | 渐进式技能加载、长期记忆与上传文件读取 |

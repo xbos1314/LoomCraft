@@ -79,8 +79,11 @@ export interface ToolExecutionContext {
 | `edit_file` | `app_id, path, edits: [{target, replacement}]` | 精确查找替换，省 Token |
 | `delete_file` | `app_id, path` | 同 `write_file` 白名单，禁止删 `docs/**`、`data/**` 与入口配置 |
 | `batch_write_files` | `app_id, files: [{path, content}]` | 单批 ≤ 20 文件、总量 ≤ 1 MB |
+| `import_file` | `app_id, source, source_path, path, overwrite?` | 二进制资源通道：从工作区（`source=workspace`，相对路径）或账号存储（`source=storage`，`file_id`）把已存在的文件**服务端 `copyFile`** 搬进项目。目的路径走 `write_file` 同一套白名单；扩展名限定 png/jpg/webp/gif/avif/ico/bmp、mp3/wav/m4a/ogg/aac/flac、mp4/webm/mov、woff/woff2/ttf/otf、pdf（HTML/SVG 等可执行形状不在名单内）；单个 ≤ 20 MB；目标已存在须显式 `overwrite=true` |
 
 > 路径策略只有一份实现：`src/miniprogram/project-path-policy.ts`。智能体工具（`file-ops.ts`）与源码速览面板（`storage.readProjectTextFile` / `writeProjectTextFile`）共用它，两边对同一路径必须给出同一结论。
+
+> `import_file` 为什么必须存在：工作区（`<workspace>/`）、账号存储（`~/.loomcraft/files/`）与作品目录（`<DATA_DIR>/miniprogram/<appId>`）是三个互不相通的根，而 `write_file` 只收字符串（≤ 512 KB）。缺这条通道时，智能体下载了一张图也只能把字节 base64 塞进 JSON——既超 token 预算，又必然在编码往返中失真。`import_file` 让字节走服务端 `copyFile`，永不经过模型上下文。
 
 其余 action：`create` / `get` / `list` / `update` / `update_profile` / `list_files` / `parse_dataset` / `validate_project` / `build` / `create_task` / `update_task` / `set_ready` / `set_failed`。
 

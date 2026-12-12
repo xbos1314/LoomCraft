@@ -37,6 +37,27 @@ const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_BATCH_FILES = 20;
 const MAX_BATCH_BYTES = 1024 * 1024;
 
+/**
+ * 二进制资源导入上限。`download_file` 的字节预算与它保持一致：下载下来的东西
+ * 应该能原样搬进项目，不必因为项目这侧更小再走一遍缩放。
+ */
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+
+/**
+ * 可导入的资源类型白名单。
+ *
+ * 只放"被当作资源引用"的类型：图片、音视频、字体、PDF。HTML / SVG / JS 不在名单里
+ * ——它们是被浏览器执行的形状，公开目录下同源访问即等于给页面注入脚本的入口；
+ * 需要写这些类型请走 `write_file`（文本通道，且有独立的内容校验）。
+ */
+const IMPORTABLE_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.ico', '.bmp',
+  '.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac',
+  '.mp4', '.webm', '.mov',
+  '.woff', '.woff2', '.ttf', '.otf',
+  '.pdf',
+]);
+
 async function resolveProject(appId: string, ctx: ProjectFileContext) {
   if (!appId || !appId.trim()) {
     return { ok: false as const, error: 'app_id is required' };
@@ -244,4 +265,91 @@ export async function batchWriteProjectFiles(
     written.push(String(result.path));
   }
   return { ok: true, written, count: written.length };
+}
+
+/**
+ * 把一份已经存在的二进制文件搬进项目（doc 04 §3.2 的补充通道）。
+ *
+ * 为什么必须有这条通道：`write_file` 只接受字符串、且限 512KB，`download_file`
+ * 又与项目目录分属两个沙箱（工作区 `<workspace>/`、账号存储 `~/.loomcraft/files/`）。
+ * 于是"智能体下载了一张图，却贴不进 `app/public/`"——只能让模型把字节 base64
+ * 塞进 JSON，既超出 token 预算也必然失真。这里改成服务端 `copyFile`：字节永不
+ * 经过模型上下文。
+ *
+ * 源路径由调用方（`miniprogram/tools.ts`）完成沙箱校验后传入，本函数只负责
+ * 目的侧的路径策略、体积、类型与覆盖判定。
+ */
+export async function importProjectFile(
+  appId: string,
+  ctx: ProjectFileContext,
+  sourceAbsolutePath: string,
+  relPathRaw: string,
+  options: { overwrite?: boolean; sourceLabel?: string } = {},
+): Promise<FileOpResult> {
+  const resolved = await resolveProject(appId, ctx);
+  if (!resolved.ok) return { ok: false, error: resolved.error };
+
+  let relPath: string;
+  try {
+    relPath = normalizeProjectRelPath(relPathRaw);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  const reason = denyReason(relPath, ctx, 'write');
+  if (reason) return { ok: false, error: reason };
+
+  const ext = path.extname(relPath).toLowerCase();
+  if (!IMPORTABLE_EXTENSIONS.has(ext)) {
+    return {
+      ok: false,
+      error: `不支持导入该类型资源：${relPath}（可导入 ${[...IMPORTABLE_EXTENSIONS].join(' / ')}；文本与源码请用 write_file）`,
+    };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(sourceAbsolutePath);
+  } catch {
+    return {
+      ok: false,
+      error: `源文件不存在：${options.sourceLabel || sourceAbsolutePath}`,
+    };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, error: `源路径不是文件：${options.sourceLabel || sourceAbsolutePath}` };
+  }
+  if (stat.size > MAX_IMPORT_BYTES) {
+    return {
+      ok: false,
+      error: `源文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024}MB，无法导入：${options.sourceLabel || sourceAbsolutePath}`,
+    };
+  }
+
+  const joined = safeJoin(resolved.paths.rootDir, relPath);
+  if (!joined.ok) return { ok: false, error: joined.error };
+  const target = joined.target;
+
+  const existed = fs.existsSync(target);
+  if (existed && !options.overwrite) {
+    return {
+      ok: false,
+      error: `目标文件已存在：${relPath}（确认要覆盖请传 overwrite=true）`,
+    };
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(sourceAbsolutePath, target);
+    return {
+      ok: true,
+      path: relPath,
+      source: options.sourceLabel || sourceAbsolutePath,
+      bytes: stat.size,
+      overwritten: existed,
+      // 静态资源由构建原样拷进 dist，运行时相对该品类的 base 路径解析。
+      hint: `资源就位：在源码里用相对路径 ${relPath.replace(/^app\/public\//, '')} 引用（app/public 下的文件按站点根相对路径暴露）。`,
+    };
+  } catch (err) {
+    return { ok: false, error: `导入失败：${err instanceof Error ? err.message : String(err)}` };
+  }
 }

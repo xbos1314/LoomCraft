@@ -312,6 +312,19 @@ function shapeMiniprogram(args: Record<string, unknown>): ToolShape {
         files: summaries,
       };
     }
+    case 'import_file': {
+      // 源与目的分属两个沙箱（工作区 / 账号存储 ↔ 项目目录），把源写在箭头上，
+      // 卡片才说得清"这份字节是从哪儿搬来的"。
+      const sourcePath = toLogicalPath(str(args, 'source_path'));
+      const fromStorage = str(args, 'source') === 'storage';
+      return {
+        category: 'write',
+        title: fromStorage ? '从账号存储导入资源' : '从工作区导入资源',
+        target: sourcePath ? `${sourcePath} → ${relPath}` : relPath || action,
+        action,
+        files: [fileSummary(relPath, 'write')],
+      };
+    }
     case 'delete_file':
       return {
         category: 'delete',

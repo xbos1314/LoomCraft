@@ -86,4 +86,15 @@ describe('技能文档', () => {
     // 说明为什么不能直接改文件：绕过服务端校验与留痕
     expect(skillSource).toContain('绕过服务端的字段校验');
   });
+
+  it('说明二进制资源要走 import_file，而不是把 base64 塞进 write_file', () => {
+    expect(toolsSource).toContain("Type.Literal('import_file')");
+    expect(toolsSource).toContain("case 'import_file':");
+    expect(toolsSource).toContain('async function handleImportFile');
+    // 工具描述必须把两条源都点明，否则智能体只会想到传一段文本
+    expect(toolsSource).toContain('source=workspace');
+    expect(toolsSource).toContain('source=storage');
+    expect(skillSource).toContain('`import_file`');
+    expect(skillSource).toContain('绝不要把二进制转 base64');
+  });
 });

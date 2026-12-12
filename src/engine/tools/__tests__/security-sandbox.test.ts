@@ -300,6 +300,141 @@ describe('项目文件白名单与构建配置保护', () => {
   });
 });
 
+// ============ 3b. 二进制资源导入 ============
+
+/**
+ * 工作区 / 账号存储 / 项目目录是三个互不相通的沙箱。下载下来的图片能不能进
+ * `app/public/` 曾经完全取决于模型把字节 base64 塞进 JSON —— 既超预算又失真。
+ * `import_file` 用服务端 copyFile 打通这条缝，所以它必须守住同样的红线：
+ * 只搬资源类型、只落可写目录、不静默覆盖、不越过体积上限。
+ */
+describe('二进制资源导入（import_file）', () => {
+  const ctx = { accountId: ALICE, agentId: 'nova', isSuperAdmin: false };
+  const workspace = path.join(dataRoot, 'workspaces', 'nova');
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10, 0x20]);
+  const projectFile = (rel: string) =>
+    fs.readFileSync(path.join(getMiniprogramProjectPaths(ALICE_APP).rootDir, rel));
+
+  function seedWorkspaceFile(rel: string, bytes: Buffer): string {
+    const absolute = path.join(workspace, rel);
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, bytes);
+    return absolute;
+  }
+
+  it('工作区里的图片原样搬进 app/public，字节不经模型', async () => {
+    const source = seedWorkspaceFile('downloads/cover.png', PNG);
+    const result = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/assets/cover.png');
+    expect(result.ok).toBe(true);
+    expect(result.bytes).toBe(PNG.length);
+    expect(projectFile('app/public/assets/cover.png').equals(PNG)).toBe(true);
+  });
+
+  it('已存在的目标默认拒绝覆盖，overwrite=true 才放行', async () => {
+    const source = seedWorkspaceFile('downloads/again.png', Buffer.concat([PNG, Buffer.from([1])]));
+    const first = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/assets/again.png');
+    expect(first.ok).toBe(true);
+
+    const second = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/assets/again.png');
+    expect(second.ok).toBe(false);
+    expect(String(second.error)).toContain('目标文件已存在');
+
+    const forced = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/assets/again.png', {
+      overwrite: true,
+    });
+    expect(forced.ok).toBe(true);
+    expect(forced.overwritten).toBe(true);
+  });
+
+  it('只收资源类型：可执行形状的 .html / .svg 一律拒绝', async () => {
+    const source = seedWorkspaceFile('downloads/page.html', Buffer.from('<script>alert(1)</script>'));
+    const html = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/page.html');
+    expect(html.ok).toBe(false);
+    expect(String(html.error)).toContain('不支持导入该类型资源');
+
+    const svg = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/logo.svg');
+    expect(svg.ok).toBe(false);
+  });
+
+  it('目的路径仍受项目策略约束：data/ 与构建产物不可导入', async () => {
+    const source = seedWorkspaceFile('downloads/payload.png', PNG);
+    const dataDir = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'data/payload.png');
+    expect(dataDir.ok).toBe(false);
+    expect(String(dataDir.error)).toContain('data/');
+
+    const dist = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'dist/payload.png');
+    expect(dist.ok).toBe(false);
+    expect(String(dist.error)).toContain('构建产物');
+  });
+
+  it('超过 20MB 的源文件直接拒绝', async () => {
+    const source = seedWorkspaceFile('downloads/huge.png', PNG);
+    fs.truncateSync(source, 20 * 1024 * 1024 + 1);
+    const result = await fileOps.importProjectFile(ALICE_APP, ctx, source, 'app/public/huge.png');
+    expect(result.ok).toBe(false);
+    expect(String(result.error)).toContain('20MB');
+  });
+
+  it('工具层拒绝越出工作区的源路径与伪造的 file_id', async () => {
+    const { pipeline } = buildPipeline();
+    const escape = await callTool(
+      pipeline,
+      'loomcraft_miniprogram',
+      { action: 'import_file', app_id: ALICE_APP, source: 'workspace', source_path: '../../platform.db', path: 'app/public/x.png' },
+      makeCtx(),
+    );
+    expect(escape.ok).toBe(false);
+    expect(String(escape.error)).toContain('工作区');
+
+    // 绝对路径不是免检通道：工作区外的绝对路径同样必须被拦住
+    const absoluteEscape = await callTool(
+      pipeline,
+      'loomcraft_miniprogram',
+      { action: 'import_file', app_id: ALICE_APP, source: 'workspace', source_path: '/etc/passwd', path: 'app/public/x.png' },
+      makeCtx(),
+    );
+    expect(absoluteEscape.ok).toBe(false);
+    expect(String(absoluteEscape.error)).toContain('工作区');
+
+    const forged = await callTool(
+      pipeline,
+      'loomcraft_miniprogram',
+      { action: 'import_file', app_id: ALICE_APP, source: 'storage', source_path: '../../etc/passwd', path: 'app/public/x.png' },
+      makeCtx(),
+    );
+    expect(forged.ok).toBe(false);
+    expect(String(forged.error)).toContain('file_id 格式不合法');
+  });
+
+  it('agent 直接抄 download_file 的绝对路径也能导入', async () => {
+    const { pipeline } = buildPipeline();
+    // download_file 返回的 path 是绝对路径，模型最可能直接复制这一份
+    const source = seedWorkspaceFile('downloads/absolute.png', PNG);
+    const result = await callTool(
+      pipeline,
+      'loomcraft_miniprogram',
+      { action: 'import_file', app_id: ALICE_APP, source: 'workspace', source_path: source, path: 'app/public/assets/absolute.png' },
+      makeCtx(),
+    );
+    expect(result.ok).toBe(true);
+    expect(projectFile('app/public/assets/absolute.png').equals(PNG)).toBe(true);
+  });
+
+  it('工具层能把工作区文件导入当前账号的项目', async () => {
+    const { pipeline } = buildPipeline();
+    const source = seedWorkspaceFile('downloads/tool.png', PNG);
+    const result = await callTool(
+      pipeline,
+      'loomcraft_miniprogram',
+      { action: 'import_file', app_id: ALICE_APP, source: 'workspace', source_path: 'downloads/tool.png', path: 'app/public/assets/tool.png' },
+      makeCtx(),
+    );
+    expect(result.ok).toBe(true);
+    expect(projectFile('app/public/assets/tool.png').equals(PNG)).toBe(true);
+    expect(source).toContain('downloads');
+  });
+});
+
 // ============ 4. Worker 沙箱 ============
 
 describe('Custom API Worker 沙箱与环境变量隔离', () => {

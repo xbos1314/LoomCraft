@@ -375,12 +375,15 @@ export function createDownloadFileTool(
           await fs.promises.writeFile(absolute, asset.buffer);
           return toolOk({
             path: absolute,
+            // 同一份文件的两种写法：绝对路径给人看，相对路径给下一条工具用。
+            // `import_file` 的 source_path 收的就是这个相对值。
+            relative_path: relative.split(path.sep).join('/'),
             file_name: path.basename(absolute),
             bytes: asset.buffer.length,
             content_type: asset.contentType,
             source_url: asset.finalUrl,
             saved_to: 'workspace',
-            hint: '已存入工作区，用户还看不到。确认要展示时用 workspace_file 的 action=send（或 target=storage 重新取一次）。',
+            hint: '已存入工作区，用户还看不到。要展示给用户用 workspace_file 的 action=send；要放进作品用 loomcraft_miniprogram 的 action=import_file（source=workspace，source_path 取上面的 relative_path）。',
           });
         }
 
