@@ -8,6 +8,7 @@ import { assertPathWithin, assertPublicHttpUrlResolved } from './path-guard.js';
 import { toolError, toolOk, type LoomToolDefinition, type ToolExecutionContext } from './types.js';
 import { logger } from '../../util/logger.js';
 import { createAsrTool, isAsrConfigured } from './asr-tool.js';
+import { createBrowserFetchTool, isBrowserAvailable } from './browser-tool.js';
 import { createTtsTool } from './tts-tool.js';
 
 /**
@@ -408,6 +409,8 @@ function createAdminExecTool(): LoomToolDefinition<{ command: string; timeout_ms
 export interface BuiltinToolOptions {
   /** D5: read-only web access, off unless a search key is configured. */
   web?: boolean;
+  /** D5-b: headless-browser rendering for JS-heavy pages, on when Chrome is installed. */
+  browser?: boolean;
   /** D6: speech-to-text, on when a remote endpoint or the on-box whisper exists. */
   asr?: boolean;
   /** D6-b: text-to-speech, on when a MiniMax TTS key is configured. */
@@ -418,6 +421,7 @@ export interface BuiltinToolOptions {
 
 export function createBuiltinTools(options: BuiltinToolOptions = {}): LoomToolDefinition<any>[] {
   const web = options.web ?? getWebSearchConfig().enabled;
+  const browser = options.browser ?? isBrowserAvailable();
   const asr = options.asr ?? isAsrConfigured();
   const tts = options.tts ?? getTtsConfig().enabled;
   const adminExec = options.adminExec ?? (isAdminExecAllowed());
@@ -430,6 +434,9 @@ export function createBuiltinTools(options: BuiltinToolOptions = {}): LoomToolDe
   ];
   if (web) {
     tools.push(createWebSearchTool(), createWebFetchTool());
+  }
+  if (browser) {
+    tools.push(createBrowserFetchTool());
   }
   if (asr) {
     tools.push(createAsrTool());

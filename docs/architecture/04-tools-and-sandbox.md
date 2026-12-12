@@ -63,6 +63,7 @@ export interface ToolExecutionContext {
 | `tts_synthesize` | 文本转语音，写入本人文件存储 | ✅ | ✅ |
 | `transcribe_audio` | 语音转文本，路径限制在本人上传/语音/工作区 | ✅ | ✅ |
 | `web_search` / `web_fetch` | 需 `.env` 配置 Search Key；`web_fetch` 拦截 `127.0.0.0/8`、`10.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1` | ⚙️ 开关，默认关 | ⚙️ 同左 |
+| `browser_fetch` | 无头 Chrome 渲染 JS 页面后转 Markdown；主文档走 DNS 校验，页面内每个子资源再经 `isPrivateHost` 逐条拦截；每次抓取独立 context，不复用登录态 | ⚙️ 检测到 Chrome 即启用 | ⚙️ 同左 |
 | `admin_exec` | 受审计的受限命令执行 | ❌ 不可见 | ⚙️ 仅 `LOOMCRAFT_ALLOW_ADMIN_EXEC=true` |
 
 ### 2.1 `loomcraft_miniprogram` 的文件操作

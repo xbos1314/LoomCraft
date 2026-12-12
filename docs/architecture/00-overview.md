@@ -107,6 +107,7 @@ flowchart TB
 | API Key 存储 | `AES-256-GCM` 加密写入 `platform.db`，主密钥由 `LOOMCRAFT_MASTER_KEY` 提供，缺省时从 `LOOMCRAFT_TOKEN_SECRET` 经 HKDF 派生 | `src/engine/crypto/secret-box.ts` |
 | 命名与端口 | 包名 `loomcraft`，数据目录 `~/.loomcraft`，默认端口 `9888`，Web 开发端口 `5278` | `package.json`、`src/config/env.ts` |
 | 联网工具 | `.env` 开关控制，默认关闭；`web_fetch` 内置内网地址拦截 | `src/engine/tools/builtin-tools.ts` |
+| 无头浏览器 | 检测到本机 Chrome 时注入 `browser_fetch`，复用系统 Chrome 不下载 Chromium；子资源逐个过私网拦截 | `src/engine/tools/browser-tool.ts` |
 | 语音转写 | 优先 `.env` 配置的 Whisper 兼容接口，其次本机 Whisper，最后回退到支持音频输入的多模态模型 | `src/engine/asr/transcriber.ts` |
 | 宿主机命令 | 默认对所有角色关闭；仅 `super_admin` 且 `LOOMCRAFT_ALLOW_ADMIN_EXEC=true` 时注入受审计的 `admin_exec` | `src/engine/tools/builtin-tools.ts` |
 | 记忆检索 | `MEMORY.md` + `memory/*.md` + 本地全文索引，零外部向量库依赖 | `src/engine/memory/memory-store.ts` |

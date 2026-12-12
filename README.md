@@ -96,6 +96,7 @@ sqlite3 ~/.loomcraft/messages.db \
 | `loomcraft_memo` | 语音备忘管理 + 内置 ASR 转写（`transcribe`） |
 | `read_skill` / `memory_search` / `memory_get` / `memory_append` / `read_uploaded_file` | 渐进式技能加载、长期记忆与上传文件读取 |
 | `web_search` / `web_fetch` | 可选联网（默认关闭，需配置搜索 Key，`web_fetch` 内置 SSRF 拦截） |
+| `browser_fetch` | 可选无头浏览器渲染（检测到本机 Chrome 即启用，`LOOMCRAFT_BROWSER_ENABLED=false` 可关）：把 JS 渲染页面转成 Markdown，子资源同样过内网拦截；看不到需登录内容 |
 | `transcribe_audio` | 可选语音转文字（远端 Whisper 兼容端点优先，未配置时用本机 `whisper` 模型；路径限制在账号存储/工作区内） |
 | `tts_synthesize` | 可选语音合成（MiniMax `speech-2.8-hd`，配置 `LOOMCRAFT_TTS_API_KEY` 后注入；产物以 `content_type: "audio"` 语音气泡自动发到对话，音频落账号文件存储） |
 | `admin_exec` | 可选宿主机 Shell（默认关闭，仅 `super_admin` + `LOOMCRAFT_ALLOW_ADMIN_EXEC=true`） |
