@@ -138,6 +138,12 @@ export interface ProjectRuntimeAccessResult {
  * Mirrors handleProjectRuntimePublic visibility rules so published public/passcode/authorized
  * projects work seamlessly for BOTH anonymous guests and other logged-in users.
  */
+/** 「管理员」在项目权限里的统一口径：超管，或持有 `project:manage_all`。 */
+async function isProjectAdmin(accountId: string): Promise<boolean> {
+  const profile = await getUserAuthProfile(accountId);
+  return Boolean(profile?.isSuperAdmin) || Boolean(profile?.permissions.includes('project:manage_all'));
+}
+
 export async function checkProjectRuntimeAccess(
   project: miniprogramDB.Miniprogram,
   req: http.IncomingMessage,
@@ -281,6 +287,9 @@ export async function handleProjectList(
   const canReview = canManageAll || profile.permissions.includes('project:review');
 
   const allRes = await miniprogramDB.queryAllMiniprograms({
+    // scope=mine 直接在 SQL 层按归属过滤：预览选择器等「只允许选自己的作品」的入口用这个，
+    // 管理员也不例外。这样即使库里作品超过一次查询的上限，也不会把别人的项目混进来。
+    accountId: scope === 'mine' ? authCtx.accountId : undefined,
     kind,
     publishStatus: scope === 'pending_review' ? 'pending_review' : publishStatus,
     keyword,
@@ -1212,20 +1221,25 @@ export async function handleProjectGet(
     return;
   }
 
+  // 授权只给「访问」：被授权者能看作品本身，但看不到授权名单、作者的改版需求
+  // （tasks 里存着 prompt 与 notes）以及构建校验细节。审核员需要这些来判断能否上线。
+  const canManage = accessLevel === 'manage';
   const [acl, releases, tasks, accessRequests, ownerProfile, leaderboard] = await Promise.all([
-    platformDB.listProjectAcl(appId),
+    canManage ? platformDB.listProjectAcl(appId) : Promise.resolve([]),
     miniprogramDB.listMiniprogramReleases(appId),
-    miniprogramDB.queryMiniprogramTasks('', appId),
-    accessLevel === 'manage' || canReview ? platformDB.listProjectAccessRequests(appId) : Promise.resolve([]),
+    canManage ? miniprogramDB.queryMiniprogramTasks('', appId) : Promise.resolve([]),
+    canManage || canReview ? platformDB.listProjectAccessRequests(appId) : Promise.resolve([]),
     platformDB.getUserProfile(project.accountId),
     project.kind === 'minigame' ? miniprogramDB.listMinigameLeaderboard(appId, 10) : Promise.resolve([]),
   ]);
 
   let validation = null;
-  try {
-    validation = validateMiniprogramProject(appId, project.kind);
-  } catch {
-    validation = null;
+  if (canManage || canReview) {
+    try {
+      validation = validateMiniprogramProject(appId, project.kind);
+    } catch {
+      validation = null;
+    }
   }
 
   sendOk(res, {
@@ -1257,7 +1271,7 @@ export async function handleProjectUpdateMeta(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: '无权编辑此项目' });
     return;
   }
@@ -1274,15 +1288,25 @@ export async function handleProjectUpdateMeta(
     runtime_config?: Record<string, unknown>;
   }>(req);
 
-  const nextKind = isProjectKind(body.kind) ? body.kind : undefined;
-  const routePrefix = routePrefixForKind(nextKind || project.kind);
+  // 形态类型（kind）决定路由前缀、构建产物结构与智能体工具链的品类，**创建后固定**。
+  // 改它会让已有工程结构与品类对不上（例如 3D 展厅工程被标成演讲 PPT），构建直接坏掉，
+  // 而且线上地址、快照目录、封面尺寸都跟着变。这里显式拒绝而不是静默忽略——
+  // 静默忽略会让调用方以为改成功了。
+  if (body.kind !== undefined && body.kind !== null && String(body.kind) !== '') {
+    const incomingKind = isProjectKind(body.kind) ? body.kind : null;
+    if (incomingKind !== project.kind) {
+      sendJson(res, 400, {
+        code: 4003,
+        error: `形态类型创建后不可修改（当前：${project.kind}），需要换品类请新建作品`,
+      });
+      return;
+    }
+  }
+
   const updated = await miniprogramDB.updateMiniprogram(appId, {
     name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined,
     summary: typeof body.summary === 'string' ? body.summary.trim() : undefined,
     description: typeof body.description === 'string' ? body.description.trim() : undefined,
-    kind: nextKind,
-    publicPath: nextKind ? `${routePrefix}/${appId}` : undefined,
-    publicUrl: nextKind ? `${routePrefix}/${appId}/` : undefined,
     category: typeof body.category === 'string' ? body.category.trim() : undefined,
     tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : undefined,
     coverUrl: typeof body.cover_url === 'string' ? body.cover_url.trim() : undefined,
@@ -1319,7 +1343,7 @@ export async function handleProjectPublish(
   }
 
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'manage' && level !== 'edit') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: '无权发布此项目' });
     return;
   }
@@ -1329,7 +1353,6 @@ export async function handleProjectPublish(
     visibility?: miniprogramDB.ProjectVisibility;
     passcode?: string;
     direct?: boolean;
-    acl?: Array<{ subjectType: platformDB.AclSubjectType; subjectId: string; accessLevel: platformDB.ProjectAccessLevel }>;
   }>(req);
 
   const distIndex = path.join(project.distDir, 'index.html');
@@ -1342,6 +1365,13 @@ export async function handleProjectPublish(
   const canDirectPublish = await hasPermission(authCtx.accountId, 'project:publish_direct');
   const shouldDirectPublish = Boolean(body.direct && canDirectPublish);
   const nextVersion = await miniprogramDB.getNextReleaseVersion(appId);
+
+  // 放开可见性（public / passcode）是把作品推向不特定的人，必须过审核：
+  // 不直接写项目，而是挂在本次发布记录上，审核通过时由 handleProjectReview 落库。
+  // 收紧（→ private / authorized）随时生效——收窄不会扩大暴露面，不该被审核卡住。
+  const requestedVisibility =
+    body.visibility === 'public' || body.visibility === 'passcode' ? body.visibility : '';
+  const widenNeedsReview = Boolean(requestedVisibility) && !shouldDirectPublish;
 
   let snapshotDir = '';
   try {
@@ -1361,6 +1391,7 @@ export async function handleProjectPublish(
     submittedBy: authCtx.accountId,
     reviewedBy: shouldDirectPublish ? authCtx.accountId : '',
     reviewNote: shouldDirectPublish ? '管理员直接发布' : '',
+    requestedVisibility: widenNeedsReview ? requestedVisibility : '',
   });
 
   const updates: miniprogramDB.UpdateMiniprogramParams = {
@@ -1370,17 +1401,17 @@ export async function handleProjectPublish(
   if (shouldDirectPublish) {
     updates.publishedVersion = nextVersion;
   }
-  if (body.visibility) {
+  // 直接发布（管理员）与收紧动作立即生效；放开且需审核时，等审核通过再落库。
+  if (body.visibility && !widenNeedsReview) {
     updates.visibility = body.visibility;
   }
-  if (body.visibility === 'passcode' && body.passcode && body.passcode.trim()) {
+  if (body.visibility === 'passcode' && !widenNeedsReview && body.passcode && body.passcode.trim()) {
     updates.passcodeHash = hashPasscode(body.passcode);
   }
 
   const updated = await miniprogramDB.updateMiniprogram(appId, updates);
-  if (Array.isArray(body.acl)) {
-    await platformDB.replaceProjectAcl(appId, body.acl, authCtx.accountId);
-  }
+  // 授权名单只走 PUT /acl（作者或管理员，且按角色授权仅管理员），发布接口不再接受 ACL——
+  // 否则「能提交发布」就等于「能改授权」，是一条自提权路径。
 
   await platformDB.appendAuditLog({
     accountId: authCtx.accountId,
@@ -1388,7 +1419,12 @@ export async function handleProjectPublish(
     action: shouldDirectPublish ? 'project.publish_direct' : 'project.publish_submit',
     targetType: project.kind,
     targetId: appId,
-    detail: { version: nextVersion, visibility: updated!.visibility },
+    detail: {
+      version: nextVersion,
+      visibility: updated!.visibility,
+      // 放开可见性的申请挂在这一版上，审核通过才生效
+      requestedVisibility: widenNeedsReview ? requestedVisibility : '',
+    },
   });
 
   scheduleProjectCoverCapture(appId, {
@@ -1445,10 +1481,16 @@ export async function handleProjectReview(
     reviewNote: (body.review_note || '').trim(),
   });
 
-  const updatedProject = await miniprogramDB.updateMiniprogram(appId, {
+  // 通过时把作者申请的可见性落到项目上（驳回则丢弃，作品维持原状）。
+  const approvedVisibility = decision === 'approved' ? targetRelease.requestedVisibility : '';
+  const updates: miniprogramDB.UpdateMiniprogramParams = {
     publishStatus: decision === 'approved' ? 'published' : 'rejected',
     publishedVersion: decision === 'approved' ? targetRelease.version : project.publishedVersion,
-  });
+  };
+  if (approvedVisibility === 'public' || approvedVisibility === 'passcode') {
+    updates.visibility = approvedVisibility;
+  }
+  const updatedProject = await miniprogramDB.updateMiniprogram(appId, updates);
 
   await platformDB.appendAuditLog({
     accountId: authCtx.accountId,
@@ -1456,7 +1498,11 @@ export async function handleProjectReview(
     action: decision === 'approved' ? 'project.review_approve' : 'project.review_reject',
     targetType: project.kind,
     targetId: appId,
-    detail: { version: targetRelease.version, reviewNote: body.review_note || '' },
+    detail: {
+      version: targetRelease.version,
+      reviewNote: body.review_note || '',
+      appliedVisibility: approvedVisibility || null,
+    },
   });
 
   if (decision === 'approved') {
@@ -1562,7 +1608,7 @@ export async function handleProjectAclGet(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'manage' && level !== 'edit') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: '无权查看授权配置' });
     return;
   }
@@ -1594,9 +1640,10 @@ export async function handleProjectAclUpdate(
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
   if (level !== 'manage') {
-    sendJson(res, 403, { code: 4030, error: '仅项目管理员可修改访问策略与角色授权' });
+    sendJson(res, 403, { code: 4030, error: '仅项目作者或管理员可修改访问策略与授权' });
     return;
   }
+  const isAdmin = await isProjectAdmin(authCtx.accountId);
 
   const body = await parseBody<{
     visibility?: miniprogramDB.ProjectVisibility;
@@ -1604,12 +1651,36 @@ export async function handleProjectAclUpdate(
     entries?: Array<{
       subjectType: platformDB.AclSubjectType;
       subjectId: string;
-      accessLevel: platformDB.ProjectAccessLevel;
+      accessLevel?: platformDB.ProjectAccessLevel;
     }>;
   }>(req);
 
+  const entries = Array.isArray(body.entries) ? body.entries : null;
+  if (entries) {
+    // 按角色批量授权是平台治理动作：一次授权会影响角色下所有成员，且成员后续变动
+    // 会自动继承——只允许管理员做。作者只能点名授权到具体账号。
+    if (!isAdmin && entries.some((entry) => entry.subjectType === 'role')) {
+      sendJson(res, 403, {
+        code: 4030,
+        error: '按角色批量授权仅管理员可用，请改为按账号授权',
+      });
+      return;
+    }
+  }
+
   const updates: miniprogramDB.UpdateMiniprogramParams = {};
   if (body.visibility) {
+    // 放开可见性（公开/口令）等于把作品推向不特定的人，必须过审核：
+    // 非管理员在授权面板里只能收紧或维持，放开请走「提交发布」并等审核通过。
+    const widening = body.visibility === 'public' || body.visibility === 'passcode';
+    const alreadyWide = project.visibility === 'public' || project.visibility === 'passcode';
+    if (widening && !alreadyWide && !isAdmin) {
+      sendJson(res, 403, {
+        code: 4030,
+        error: '公开访问需提交发布审核，通过后生效；管理员可直接设置',
+      });
+      return;
+    }
     updates.visibility = body.visibility;
   }
   if (body.visibility === 'passcode' && body.passcode && body.passcode.trim()) {
@@ -1619,8 +1690,8 @@ export async function handleProjectAclUpdate(
     ? await miniprogramDB.updateMiniprogram(appId, updates)
     : project;
 
-  const acl = Array.isArray(body.entries)
-    ? await platformDB.replaceProjectAcl(appId, body.entries, authCtx.accountId)
+  const acl = entries
+    ? await platformDB.replaceProjectAcl(appId, entries, authCtx.accountId)
     : await platformDB.listProjectAcl(appId);
 
   await platformDB.appendAuditLog({
@@ -1629,7 +1700,13 @@ export async function handleProjectAclUpdate(
     action: 'project.update_acl',
     targetType: project.kind,
     targetId: appId,
-    detail: { visibility: updated!.visibility, aclCount: acl.length },
+    detail: {
+      visibility: updated!.visibility,
+      aclCount: acl.length,
+      actorIsAdmin: isAdmin,
+      // 授权名单要能事后还原：写清「给了谁」，角色授权写清「给了哪个角色」
+      entries: entries?.map((entry) => `${entry.subjectType}:${entry.subjectId}`) ?? null,
+    },
   });
 
   sendOk(res, {

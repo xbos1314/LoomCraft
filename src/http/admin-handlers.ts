@@ -979,25 +979,93 @@ function parseTimeParam(raw: string | null): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-// Public simple directory of users for project/document ACL pickers (non-sensitive fields only)
+/**
+ * 授权选人用的用户目录。
+ *
+ * 默认是「搜索」而不是「名单」：平台全量用户（含以手机号作用户名的情况）不该对任何
+ * 登录用户敞开。只有能管理平台用户/角色的管理员才允许拉全量（角色成员配置要用）。
+ *
+ * 搜索约定：`?keyword=` **必须与登录用户名完全一致**才命中（大小写不敏感），昵称与模糊
+ * 匹配一律不参与——否则任何登录用户都能靠常见词、前缀、号段一点点把全平台账号试出来。
+ * 返回字段最小化（账号 ID、昵称、脱敏后的用户名），避免退化成批量抓取人员信息的接口。
+ */
 export async function handleDirectoryUsers(
   res: http.ServerResponse,
   _req: http.IncomingMessage,
+  parsedUrl: ParsedUrl,
   ctx: RequestContext | null,
 ): Promise<void> {
-  requireAuth(ctx);
-  const profiles = await platformDB.listUserProfiles();
-  sendOk(res, {
-    items: profiles
-      .filter((u) => u.status === 'active')
-      .map((u) => ({
+  const authCtx = requireAuth(ctx);
+  const keyword = (parsedUrl.searchParams.get('keyword') || '').trim();
+  const rawLimit = Number(parsedUrl.searchParams.get('limit') || 20);
+  const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20;
+
+  const profile = await getUserAuthProfile(authCtx.accountId);
+  const canListAll =
+    Boolean(profile?.isSuperAdmin) ||
+    Boolean(profile?.permissions.includes('user:manage')) ||
+    Boolean(profile?.permissions.includes('role:manage')) ||
+    Boolean(profile?.permissions.includes('project:manage_all'));
+
+  const profiles = (await platformDB.listUserProfiles()).filter((u) => u.status === 'active');
+
+  if (!keyword) {
+    // 没给关键字：只有管理员能拿全量（角色/用户管理页需要），其他人拿到空列表
+    if (!canListAll) {
+      sendOk(res, { items: [], keywordRequired: true, minKeywordLength: 2 });
+      return;
+    }
+    sendOk(res, {
+      items: profiles.slice(0, 200).map((u) => ({
         accountId: u.accountId,
         username: u.username,
         nickname: u.nickname || u.username,
         department: u.department,
         avatarUrl: u.avatarUrl,
       })),
-  });
+      total: profiles.length,
+    });
+    return;
+  }
+
+  if (keyword.length < 2) {
+    sendOk(res, { items: [], keywordRequired: true, exactMatch: true, minKeywordLength: 2 });
+    return;
+  }
+
+  const needle = keyword.toLowerCase();
+  // 只按「登录用户名」做**完整匹配**：昵称是最容易被猜的词（真名、部门、常见词），
+  // 模糊匹配则连用户名也可以靠前缀/号段一点点试出来。两者都会变成「按人名枚举全平台
+  // 账号」的入口，而授权选人根本不需要这个能力——你得先知道对方账号。
+  // accountId 同样只做完整匹配（它是随机串，猜不到）。
+  const matched = profiles
+    .filter((u) => {
+      const name = String(u.username || '').toLowerCase();
+      return name === needle || String(u.accountId || '').toLowerCase() === needle;
+    })
+    .slice(0, limit)
+    .map((u) => ({
+      accountId: u.accountId,
+      nickname: u.nickname || maskUsername(u.username),
+      username: maskUsername(u.username),
+      department: u.department,
+      avatarUrl: u.avatarUrl,
+    }));
+
+  sendOk(res, { items: matched, keyword, limit, exactMatch: true });
+}
+
+/** 用户名可能是手机号/邮箱：只露头尾，完整值不给。 */
+function maskUsername(username: string): string {
+  const value = String(username || '');
+  if (/^1\d{10}$/.test(value)) return `${value.slice(0, 3)}****${value.slice(-4)}`;
+  if (value.includes('@')) {
+    const [name, domain] = value.split('@');
+    const head = name.slice(0, Math.min(2, name.length));
+    return `${head}***@${domain}`;
+  }
+  if (value.length <= 3) return value;
+  return `${value.slice(0, 2)}***${value.slice(-1)}`;
 }
 
 // Idempotent, non-destructive demo pack seeder (super_admin / user:manage only; gated by .env)
@@ -1303,7 +1371,7 @@ export async function handleAdminSeedDemo(
           appId: p.appId,
           subjectType: 'role',
           subjectId: 'role_judge_demo',
-          accessLevel: 'use',
+          accessLevel: 'view',
           createdBy: authCtx.accountId,
         });
         linkedAclCount++;

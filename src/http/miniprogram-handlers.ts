@@ -15,6 +15,7 @@ import {
   canUserUseModel,
   getUserAuthProfile,
   getUserProjectAccessLevel,
+  hasPermission,
 } from '../auth/rbac.js';
 import {
   getAgentSessionActivity,
@@ -142,6 +143,31 @@ function extractAppIdFromApiPath(pathname: string): string {
 
 function extractFileIdFromApiPath(pathname: string): string {
   return decodeURIComponent(pathname.split('/')[5] || '');
+}
+
+/**
+ * 作品写操作留痕。作品归作者所有，管理员可代操作——「谁在什么时候动了哪个作品」
+ * 必须能从审计日志里查出来，否则跨账号协作出问题时说不清。
+ */
+async function auditProjectWrite(
+  actor: { accountId: string; username: string },
+  project: miniprogramDB.Miniprogram,
+  action: string,
+  detail: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    await platformDB.appendAuditLog({
+      accountId: actor.accountId,
+      username: actor.username,
+      action,
+      targetType: project.kind,
+      targetId: project.appId,
+      detail: { ownerAccountId: project.accountId, ...detail },
+    });
+  } catch (err) {
+    // 审计失败不该让业务写入失败，但要留下痕迹
+    logger.error(`auditProjectWrite failed (${action} ${project.appId}): ${err}`);
+  }
 }
 
 async function requireMiniprogramRuntimeProject(
@@ -287,9 +313,18 @@ export async function handleMiniprogramProjectFiles(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
-    sendJson(res, 403, { code: 4030, error: 'Not authorized' });
-    return;
+  // 源码只给三种人：作者、管理员、审核员（仅未发布版本，且只读）。
+  // 被 ACL 授权的访问者（view）只拿到预览与产物，读不到源码——源码里常有作者的
+  // 接口地址、业务数据与硬编码凭据。
+  if (level !== 'manage') {
+    const reviewerMayRead =
+      req.method === 'GET' &&
+      project.publishStatus !== 'published' &&
+      (await hasPermission(authCtx.accountId, 'project:review'));
+    if (!reviewerMayRead) {
+      sendJson(res, 403, { code: 4030, error: '无权查看该项目源码' });
+      return;
+    }
   }
 
   try {
@@ -319,12 +354,14 @@ export async function handleMiniprogramProjectFiles(
       }
       // 面板与智能体工具共用同一套路径策略，超管身份决定能否改写构建配置。
       const profile = await getUserAuthProfile(authCtx.accountId);
-      sendOk(
-        res,
-        writeProjectTextFile(appId, filePath, body.content, {
-          isSuperAdmin: Boolean(profile?.isSuperAdmin),
-        }),
-      );
+      const written = writeProjectTextFile(appId, filePath, body.content, {
+        isSuperAdmin: Boolean(profile?.isSuperAdmin),
+      });
+      await auditProjectWrite(authCtx, project, 'project.file_write', {
+        path: filePath,
+        bytes: Buffer.byteLength(body.content, 'utf8'),
+      });
+      sendOk(res, written);
       return;
     }
 
@@ -501,6 +538,7 @@ export async function handleMiniprogramDelete(
     return;
   }
 
+  await auditProjectWrite(authCtx, project, 'project.delete', { name: project.name });
   if (fs.existsSync(project.rootDir)) {
     fs.rmSync(project.rootDir, { recursive: true, force: true });
   }
@@ -529,7 +567,7 @@ export async function handleMiniprogramUpdateProfile(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }
@@ -576,7 +614,7 @@ export async function handleMiniprogramRevise(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }
@@ -668,6 +706,12 @@ export async function handleMiniprogramRevise(
     requestMessageId: savedMsg.id,
   });
   await miniprogramDB.updateMiniprogram(appId, { status: 'creating', lastError: '' });
+  await auditProjectWrite(authCtx, project, 'project.revise_dispatch', {
+    agentId,
+    taskId: task.id,
+    sessionId: reviseSessionId,
+    promptLength: body.prompt.trim().length,
+  });
   void dispatchMiniprogramEditToAgent(authCtx.accountId, appId, agentId, {
     prompt: body.prompt.trim(),
     notes: body.notes?.trim() || '',
@@ -700,7 +744,7 @@ export async function handleMiniprogramSend(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }
@@ -774,7 +818,7 @@ export async function handleMiniprogramBuild(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }
@@ -816,6 +860,7 @@ export async function handleMiniprogramBuild(
       status: 'completed',
       errorMessage: '',
     });
+    await auditProjectWrite(authCtx, project, 'project.build', { taskId: task.id });
     sendOk(res, {
       app_id: appId,
       status: 'ready',
@@ -850,7 +895,9 @@ export async function handleMiniprogramTasks(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (!level) {
+  // 任务列表里存着作者的改版需求（prompt / notes），属于创作过程信息：
+  // 只给作者与管理员，被授权访问者与审核员都不该看到。
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }
@@ -884,7 +931,7 @@ export async function handleMiniprogramReload(
     return;
   }
   const level = await getUserProjectAccessLevel(authCtx.accountId, appId, project.accountId);
-  if (level !== 'edit' && level !== 'manage') {
+  if (level !== 'manage') {
     sendJson(res, 403, { code: 4030, error: 'Not authorized' });
     return;
   }

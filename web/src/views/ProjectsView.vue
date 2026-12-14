@@ -148,7 +148,7 @@
                   </button>
                   <button class="btn btn-sm btn-primary" @click="openDetail(p.appId)">
                     <SvgIcon name="settings" :size="12" />
-                    <span>管理 / 发布</span>
+                    <span>{{ canManageProject(p) ? '管理 / 发布' : '查看' }}</span>
                   </button>
                   <button v-if="p.publishStatus === 'published'" class="btn btn-sm" @click="qrProject = p" title="生成离线扫码二维码">
                     <SvgIcon name="qr-code" :size="12" />
@@ -478,15 +478,30 @@
             <SvgIcon name="rocket" :size="14" />
             <span>发布与版本回滚</span>
           </button>
-          <button class="tab-btn" :class="{ active: detailTab === 'acl' }" @click="detailTab = 'acl'">
+          <button
+            v-if="canManageProject(detail.project)"
+            class="tab-btn"
+            :class="{ active: detailTab === 'acl' }"
+            @click="detailTab = 'acl'"
+          >
             <SvgIcon name="shield-check" :size="14" />
-            <span>角色授权与门禁</span>
+            <span>访问授权</span>
           </button>
-          <button class="tab-btn" :class="{ active: detailTab === 'files' }" @click="detailTab = 'files'; loadProjectFiles()">
+          <button
+            v-if="canManageProject(detail.project) || canReview"
+            class="tab-btn"
+            :class="{ active: detailTab === 'files' }"
+            @click="detailTab = 'files'; loadProjectFiles()"
+          >
             <SvgIcon name="code" :size="14" />
-            <span>在线源码与构建</span>
+            <span>{{ canManageProject(detail.project) ? '在线源码与构建' : '源码只读（审核）' }}</span>
           </button>
-          <button class="tab-btn" :class="{ active: detailTab === 'meta' }" @click="detailTab = 'meta'">
+          <button
+            v-if="canManageProject(detail.project)"
+            class="tab-btn"
+            :class="{ active: detailTab === 'meta' }"
+            @click="detailTab = 'meta'"
+          >
             <SvgIcon name="settings" :size="14" />
             <span>基础信息</span>
           </button>
@@ -502,7 +517,13 @@
 
         <!-- Tab 1: Publish & Releases -->
         <div v-if="detailTab === 'publish'" class="form-grid">
-          <div class="card card-pad" style="background: var(--bg-elevated);">
+          <div v-if="!canManageProject(detail.project)" class="card card-pad" style="background: var(--bg-elevated);">
+            <h4 style="margin: 0 0 8px;">只读查看</h4>
+            <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
+              作品归创建者所有，授权只开放「访问」。发布、回滚与授权配置仅创建者（或管理员）可操作。
+            </p>
+          </div>
+          <div v-if="canManageProject(detail.project)" class="card card-pad" style="background: var(--bg-elevated);">
             <h4 style="margin: 0 0 12px;">发起新版本发布</h4>
             <div class="form-row-2">
               <div class="field">
@@ -512,11 +533,17 @@
               <div class="field">
                 <label>发布后访问策略</label>
                 <select v-model="publishForm.visibility" class="select">
-                  <option value="public">公开访问（任何人免登录体验，收录至广场）</option>
-                  <option value="authorized">角色 / 成员授权访问（按 ACL 校验角色）</option>
+                  <option value="public">公开访问（需审核通过后生效，收录至广场）</option>
+                  <option value="authorized">授权访问（仅名单内的账号可见）</option>
                   <option value="private">私有（仅自己与管理员）</option>
-                  <option value="passcode">口令访问（输入分享口令进入）</option>
+                  <option value="passcode">口令访问（需审核通过后生效）</option>
                 </select>
+                <div
+                  v-if="(publishForm.visibility === 'public' || publishForm.visibility === 'passcode') && !canDirectPublish"
+                  style="font-size: 11.5px; color: var(--warning-text, #b45309); margin-top: 6px;"
+                >
+                  放开可见性需要审核：提交后作品保持原可见性，审核通过才切换。
+                </div>
               </div>
             </div>
             <div v-if="publishForm.visibility === 'passcode'" class="field" style="margin-top: 10px;">
@@ -540,7 +567,11 @@
                 <SvgIcon name="x" :size="14" />
                 <span>驳回审核</span>
               </button>
-              <button v-if="detail.project.publishStatus === 'published'" class="btn btn-danger" @click="doUnpublish">
+              <button
+                v-if="detail.project.publishStatus === 'published' && (canManageProject(detail.project) || canReview)"
+                class="btn btn-danger"
+                @click="doUnpublish"
+              >
                 <SvgIcon name="pause" :size="14" />
                 <span>下架项目</span>
               </button>
@@ -563,7 +594,7 @@
                     <td>{{ new Date(rel.createdAt).toLocaleString('zh-CN') }}</td>
                     <td style="text-align: right;">
                       <button
-                        v-if="rel.version !== detail.project.publishedVersion"
+                        v-if="rel.version !== detail.project.publishedVersion && canManageProject(detail.project)"
                         class="btn btn-sm"
                         @click="doRollback(rel.version)"
                       >
@@ -579,92 +610,128 @@
           </div>
         </div>
 
-        <!-- Tab 2: ACL Role Authorization -->
+        <!-- Tab 2: 访问授权（作者点名授权；按角色批量仅管理员） -->
         <div v-if="detailTab === 'acl'" class="form-grid">
-          <div class="form-row-2">
-            <div class="field">
-              <label>当前可见性策略</label>
-              <select v-model="aclForm.visibility" class="select">
-                <option value="public">公开访问（全员可见）</option>
-                <option value="authorized">角色 / 成员授权访问</option>
-                <option value="private">私有（仅创建者与管理员可见）</option>
-                <option value="passcode">口令访问</option>
-              </select>
-            </div>
-            <div class="field" v-if="aclForm.visibility === 'passcode'">
-              <label>重置访问口令（留空保持不变）</label>
-              <input v-model="aclForm.passcode" class="input" placeholder="输入新口令" />
-            </div>
+          <div v-if="!canManageProject(detail.project)" class="card card-pad" style="background: var(--bg-elevated);">
+            <h4 style="margin: 0 0 8px;">无权配置授权</h4>
+            <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
+              访问策略与授权名单仅作品创建者（或管理员）可修改。
+            </p>
           </div>
 
-          <div class="card card-pad" style="background: var(--bg-elevated);">
-            <h4 style="margin: 0 0 10px;">按角色批量授权（勾选允许访问的角色）</h4>
-            <div class="acl-grid">
-              <div v-for="r in allRoles" :key="r.id" class="acl-row">
-                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                  <input type="checkbox" :checked="hasAcl('role', r.id)" @change="toggleAcl('role', r.id)" />
-                  <strong>{{ r.name }}</strong>
-                  <span style="font-size: 11.5px; color: var(--text-muted);">({{ r.code }})</span>
-                </label>
-                <select
-                  v-if="hasAcl('role', r.id)"
-                  class="select"
-                  style="width: 120px; padding: 5px 8px;"
-                  :value="getAclLevel('role', r.id)"
-                  @change="setAclLevel('role', r.id, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option value="use">体验使用</option>
-                  <option value="edit">协作开发</option>
-                  <option value="manage">管理员</option>
+          <template v-else>
+            <div class="form-row-2">
+              <div class="field">
+                <label>当前可见性策略</label>
+                <select v-model="aclForm.visibility" class="select">
+                  <option value="public" :disabled="!canBatchGrantByRole">公开访问（需审核通过后生效）</option>
+                  <option value="authorized">授权访问（仅名单内的账号可见）</option>
+                  <option value="private">私有（仅创建者与管理员可见）</option>
+                  <option value="passcode" :disabled="!canBatchGrantByRole">口令访问（需审核通过后生效）</option>
                 </select>
-              </div>
-            </div>
-          </div>
-
-          <div class="card card-pad" style="background: var(--bg-elevated);">
-            <h4 style="margin: 0 0 10px;">按指定用户授权</h4>
-            <div class="acl-grid">
-              <div v-for="u in directoryUsers" :key="u.accountId" class="acl-row">
-                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                  <input type="checkbox" :checked="hasAcl('user', u.accountId)" @change="toggleAcl('user', u.accountId)" />
-                  <span>{{ u.nickname || u.username }}</span>
-                  <span style="font-size: 11.5px; color: var(--text-muted);">@{{ u.username }}</span>
-                </label>
-                <select
-                  v-if="hasAcl('user', u.accountId)"
-                  class="select"
-                  style="width: 120px; padding: 5px 8px;"
-                  :value="getAclLevel('user', u.accountId)"
-                  @change="setAclLevel('user', u.accountId, ($event.target as HTMLSelectElement).value)"
+                <div
+                  v-if="(aclForm.visibility === 'public' || aclForm.visibility === 'passcode') && !canBatchGrantByRole"
+                  style="font-size: 11.5px; color: var(--warning-text, #b45309); margin-top: 6px;"
                 >
-                  <option value="use">体验使用</option>
-                  <option value="edit">协作开发</option>
-                  <option value="manage">管理员</option>
-                </select>
+                  放开可见性需要审核，请到「发布与版本回滚」提交，通过后生效。
+                </div>
+              </div>
+              <div class="field" v-if="aclForm.visibility === 'passcode'">
+                <label>重置访问口令（留空保持不变）</label>
+                <input v-model="aclForm.passcode" class="input" placeholder="输入新口令" />
               </div>
             </div>
-          </div>
 
-          <div v-if="detail.accessRequests?.length" class="card card-pad" style="background: var(--bg-elevated);">
-            <h4 style="margin: 0 0 10px;">访问权限申请列表</h4>
-            <div v-for="req in detail.accessRequests" :key="req.id" class="acl-row">
-              <div>
-                <strong>{{ req.accountId }}</strong> · {{ req.reason }}
-                <span class="badge" style="margin-left: 6px;">{{ req.status }}</span>
-              </div>
-              <div v-if="req.status === 'pending'" style="display: flex; gap: 6px;">
-                <button class="btn btn-sm btn-success" @click="decideReq(req.id, 'approved')">同意授权</button>
-                <button class="btn btn-sm btn-danger" @click="decideReq(req.id, 'rejected')">拒绝</button>
+            <div v-if="canBatchGrantByRole" class="card card-pad" style="background: var(--bg-elevated);">
+              <h4 style="margin: 0 0 10px;">按角色批量授权（管理员）</h4>
+              <p style="margin: 0 0 10px; font-size: 11.5px; color: var(--text-muted);">
+                角色是动态集合：成员变动会自动继承这份授权。作者侧只支持按账号点名授权。
+              </p>
+              <div class="acl-grid">
+                <div v-for="r in allRoles" :key="r.id" class="acl-row">
+                  <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                    <input type="checkbox" :checked="hasAcl('role', r.id)" @change="toggleAcl('role', r.id)" />
+                    <strong>{{ r.name }}</strong>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">({{ r.code }})</span>
+                  </label>
+                  <span class="badge">只读访问</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div style="display: flex; justify-content: flex-end;">
-            <button class="btn btn-primary" @click="saveAcl">
-              <SvgIcon name="save" :size="14" />
-              <span>保存访问策略与角色授权</span>
-            </button>
-          </div>
+            <div class="card card-pad" style="background: var(--bg-elevated);">
+              <h4 style="margin: 0 0 10px;">按账号授权（搜到人才能勾选）</h4>
+              <div class="field">
+                <label>搜索登录用户名</label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <input
+                    v-model="aclUserKeyword"
+                    class="input"
+                    style="flex: 1;"
+                    placeholder="输入对方的登录用户名"
+                    @input="onAclUserKeywordInput"
+                    @keydown.enter="runAclUserSearch()"
+                  />
+                  <button
+                    class="btn btn-primary"
+                    :disabled="aclUserSearching || aclUserKeyword.trim().length < 2"
+                    @click="runAclUserSearch()"
+                  >
+                    <SvgIcon name="search" :size="14" />
+                    <span>{{ aclUserSearching ? '搜索中…' : '搜索' }}</span>
+                  </button>
+                </div>
+                <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">
+                  {{ aclUserSearchHint }}
+                </div>
+              </div>
+
+              <div v-if="aclUserResults.length" class="acl-grid" style="margin-top: 10px;">
+                <div v-for="u in aclUserResults" :key="u.accountId" class="acl-row">
+                  <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                    <input type="checkbox" :checked="hasAcl('user', u.accountId)" @change="toggleAcl('user', u.accountId)" />
+                    <span>{{ u.nickname || u.username }}</span>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">@{{ u.username }}</span>
+                  </label>
+                  <span class="badge">只读访问</span>
+                </div>
+              </div>
+
+              <div v-if="aclUserEntries.length" style="margin-top: 12px;">
+                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">已授权账号</div>
+                <div class="acl-grid">
+                  <div v-for="e in aclUserEntries" :key="e.subjectId" class="acl-row">
+                    <span>{{ aclUserName(e.subjectId) }}</span>
+                    <button class="btn btn-sm" @click="toggleAcl('user', e.subjectId)">
+                      <SvgIcon name="x" :size="12" />
+                      <span>移除</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="detail.accessRequests?.length" class="card card-pad" style="background: var(--bg-elevated);">
+              <h4 style="margin: 0 0 10px;">访问权限申请列表</h4>
+              <div v-for="req in detail.accessRequests" :key="req.id" class="acl-row">
+                <div>
+                  <strong>{{ req.accountId }}</strong> · {{ req.reason }}
+                  <span class="badge" style="margin-left: 6px;">{{ req.status }}</span>
+                </div>
+                <div v-if="req.status === 'pending'" style="display: flex; gap: 6px;">
+                  <button class="btn btn-sm btn-success" @click="decideReq(req.id, 'approved')">同意授权</button>
+                  <button class="btn btn-sm btn-danger" @click="decideReq(req.id, 'rejected')">拒绝</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end;">
+              <button class="btn btn-primary" @click="saveAcl">
+                <SvgIcon name="save" :size="14" />
+                <span>保存访问策略与授权</span>
+              </button>
+            </div>
+          </template>
         </div>
 
         <!-- Tab 3: Online Code & Build -->
@@ -678,16 +745,21 @@
               </span>
               <span style="font-size: 12px; color: var(--text-muted);">{{ selectedFilePath || '请选择左侧源码文件' }}</span>
             </div>
-            <div style="display: flex; gap: 8px;">
-              <button v-if="selectedFilePath" class="btn btn-sm btn-primary" @click="saveFileContent">
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <span v-if="!canManageProject(detail.project)" class="badge">只读（审核用）</span>
+              <button
+                v-if="selectedFilePath && canManageProject(detail.project)"
+                class="btn btn-sm btn-primary"
+                @click="saveFileContent"
+              >
                 <SvgIcon name="save" :size="13" />
                 <span>保存文件</span>
               </button>
-              <button class="btn btn-sm btn-success" @click="runBuild">
+              <button v-if="canManageProject(detail.project)" class="btn btn-sm btn-success" @click="runBuild">
                 <SvgIcon name="hammer" :size="13" />
                 <span>校验并构建</span>
               </button>
-              <button class="btn btn-sm" @click="runReload">
+              <button v-if="canManageProject(detail.project)" class="btn btn-sm" @click="runReload">
                 <SvgIcon name="refresh" :size="13" />
                 <span>重载 Worker</span>
               </button>
@@ -706,7 +778,13 @@
                 <span>{{ f }}</span>
               </div>
             </div>
-            <textarea v-model="fileContent" class="textarea code-area" spellcheck="false" placeholder="点击左侧源码文件查看或在线修改..."></textarea>
+            <textarea
+              v-model="fileContent"
+              class="textarea code-area"
+              spellcheck="false"
+              :readonly="!canManageProject(detail.project)"
+              placeholder="点击左侧源码文件查看或在线修改..."
+            ></textarea>
           </div>
         </div>
 
@@ -716,14 +794,15 @@
             <div class="field"><label>项目名称</label><input v-model="metaForm.name" class="input" /></div>
             <div class="field">
               <label>形态类型</label>
-              <select v-model="metaForm.kind" class="select">
-                <option value="miniapp">AI 小程序</option>
-                <option value="minigame">AI 小游戏</option>
-                <option value="dashboard">可视化大屏</option>
-                <option value="slides">交互式演讲 PPT</option>
-                <option value="scene3d">3D 交互展厅</option>
-                <option value="promo">动态宣传视频 / 海报</option>
-              </select>
+              <!-- 形态类型决定路由前缀、构建产物结构与工具链品类，创建后固定：
+                   这里只读展示，换品类请新建作品（服务端同样拒绝 kind 变更）。 -->
+              <div class="input" style="display: flex; align-items: center; gap: 6px; color: var(--text-muted); cursor: not-allowed;">
+                <SvgIcon :name="getProjectKindMeta(metaForm.kind).icon" :size="13" />
+                <span>{{ getProjectKindMeta(metaForm.kind).aiLabel }}</span>
+              </div>
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">
+                创建后固定，不可修改；需要换品类请新建作品。
+              </div>
             </div>
           </div>
           <div class="form-row-2">
@@ -1227,7 +1306,6 @@ const promoRenderJob = ref<any>(null);
 let promoRenderPollTimer: ReturnType<typeof setTimeout> | null = null;
 let promoRenderPollToken = 0;
 const allRoles = ref<any[]>([]);
-const directoryUsers = ref<any[]>([]);
 
 const reviseTarget = ref<any>(null);
 const revising = ref(false);
@@ -1264,13 +1342,25 @@ const {
   }),
 });
 
-function canEditProject(p: any): boolean {
+/** 可写 = 作者本人或管理员。授权只开放访问，不再产生写权限。 */
+function canManageProject(p: any): boolean {
   if (!p) return false;
-  if (p.accessLevel === 'edit' || p.accessLevel === 'manage') return true;
+  if (p.accessLevel === 'manage') return true;
   if (sessionStore.user?.isSuperAdmin || hasPerm('project:manage_all')) return true;
   if (p.accountId && sessionStore.user?.accountId && p.accountId === sessionStore.user.accountId) return true;
   return false;
 }
+
+const canEditProject = canManageProject;
+
+/** 按角色批量授权是平台治理动作，只对管理员开放（服务端同样会拒绝非管理员的 role 条目）。 */
+const canBatchGrantByRole = computed(
+  () =>
+    Boolean(sessionStore.user?.isSuperAdmin) ||
+    hasPerm('project:manage_all') ||
+    hasPerm('user:manage') ||
+    hasPerm('role:manage'),
+);
 
 function canDeleteProject(p: any): boolean {
   if (!p) return false;
@@ -1751,17 +1841,19 @@ async function submitRevise() {
 
 async function openDetail(appId: string) {
   try {
-    const [d, rolesRes, usersRes] = await Promise.all([
+    // 人员目录不再预拉全量：授权面板改为按关键字搜索，避免把全平台用户名单下发给任何登录用户
+    const [d, rolesRes] = await Promise.all([
       api.getProject(appId),
       api.listRoles().catch(() => ({ items: [] })),
-      api.directoryUsers().catch(() => ({ items: [] })),
     ]);
     detail.value = d;
     detailTab.value = 'publish';
     selectedFilePath.value = '';
     fileContent.value = '';
     allRoles.value = rolesRes.items || [];
-    directoryUsers.value = usersRes.items || [];
+    aclUserKeyword.value = '';
+    aclUserResults.value = [];
+    aclUserSearched.value = false;
     publishForm.value = {
       changelog: `发布版本 v${(d.project.publishedVersion || 0) + 1}`,
       visibility: d.project.visibility || 'public',
@@ -2020,24 +2112,85 @@ async function doRollback(version: number) {
 function hasAcl(subjectType: 'role' | 'user', subjectId: string) {
   return aclForm.value.entries.some((e) => e.subjectType === subjectType && e.subjectId === subjectId);
 }
-function getAclLevel(subjectType: 'role' | 'user', subjectId: string) {
-  return aclForm.value.entries.find((e) => e.subjectType === subjectType && e.subjectId === subjectId)?.accessLevel || 'use';
-}
 function toggleAcl(subjectType: 'role' | 'user', subjectId: string) {
   const idx = aclForm.value.entries.findIndex((e) => e.subjectType === subjectType && e.subjectId === subjectId);
   if (idx >= 0) aclForm.value.entries.splice(idx, 1);
-  else aclForm.value.entries.push({ subjectType, subjectId, accessLevel: 'use' });
+  // 授权只有一档：可见（只读）
+  else aclForm.value.entries.push({ subjectType, subjectId, accessLevel: 'view' });
 }
-function setAclLevel(subjectType: 'role' | 'user', subjectId: string, level: string) {
-  const item = aclForm.value.entries.find((e) => e.subjectType === subjectType && e.subjectId === subjectId);
-  if (item) item.accessLevel = level;
+
+/** 已授权账号（不含角色）：模板里要能逐个移除。 */
+const aclUserEntries = computed(() => aclForm.value.entries.filter((e) => e.subjectType === 'user'));
+
+function aclUserName(accountId: string): string {
+  const hit = aclUserResults.value.find((u) => u.accountId === accountId)
+    || aclUserCache.value.find((u) => u.accountId === accountId);
+  return hit ? `${hit.nickname || hit.username}（${accountId}）` : accountId;
+}
+
+/**
+ * 人员目录只给「搜索」不给「名单」：全平台用户列表（含手机号形式的用户名）不该对
+ * 任何登录用户敞开。服务端要求**完整用户名**才命中，所以这里必须由用户显式触发
+ * （点「搜索」或回车），不做边打字边请求。
+ */
+const aclUserKeyword = ref('');
+const aclUserResults = ref<any[]>([]);
+const aclUserCache = ref<any[]>([]);
+const aclUserSearching = ref(false);
+/** 是否已经针对当前关键字真正查过一次：用来区分「还没搜」和「搜了没有」。 */
+const aclUserSearched = ref(false);
+
+const aclUserSearchHint = computed(() => {
+  if (aclUserSearching.value) return '搜索中…';
+  const keyword = aclUserKeyword.value.trim();
+  if (!keyword) return '输入登录用户名后点「搜索」';
+  if (keyword.length < 2) return '至少输入 2 个字符';
+  if (!aclUserSearched.value) return '点「搜索」查询';
+  if (!aclUserResults.value.length) return '没有找到该用户';
+  return `命中 ${aclUserResults.value.length} 个账号`;
+});
+
+/** 不自动搜索：必须点「搜索」或按回车才发请求（避免边打字边打接口）。 */
+function onAclUserKeywordInput() {
+  // 关键字一变就把上一轮结果清掉，免得旧结果留在屏幕上被勾错人
+  aclUserResults.value = [];
+  aclUserSearched.value = false;
+}
+
+function runAclUserSearch() {
+  const keyword = aclUserKeyword.value.trim();
+  if (keyword.length < 2) return;
+  void searchAclUsers(keyword);
+}
+
+async function searchAclUsers(keyword: string) {
+  aclUserSearching.value = true;
+  aclUserSearched.value = true;
+  try {
+    const res = await api.directoryUsers(keyword);
+    aclUserResults.value = res.items || [];
+    // 命中的账号要能显示昵称：已授权列表里也要能认出来
+    aclUserCache.value = [
+      ...aclUserCache.value.filter((u) => !aclUserResults.value.some((n) => n.accountId === u.accountId)),
+      ...aclUserResults.value,
+    ];
+  } catch (err: any) {
+    aclUserResults.value = [];
+    showToast(err?.message || '搜索用户失败', 'error');
+  } finally {
+    aclUserSearching.value = false;
+  }
 }
 
 async function saveAcl() {
   if (!detail.value) return;
   try {
-    await api.updateProjectAcl(detail.value.project.appId, aclForm.value);
-    showToast('访问策略与角色授权已生效', 'success');
+    await api.updateProjectAcl(detail.value.project.appId, {
+      visibility: aclForm.value.visibility,
+      passcode: aclForm.value.passcode,
+      entries: aclForm.value.entries.map((e) => ({ subjectType: e.subjectType, subjectId: e.subjectId })),
+    });
+    showToast('访问策略与授权已生效', 'success');
     await openDetail(detail.value.project.appId);
     await load();
   } catch (err: any) {
@@ -2124,7 +2277,7 @@ async function saveMeta() {
   try {
     await api.updateProjectMeta(detail.value.project.appId, {
       name: metaForm.value.name,
-      kind: metaForm.value.kind,
+      // kind 创建后固定，不随保存提交（服务端会拒绝变更）
       category: metaForm.value.category,
       tags: metaForm.value.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       summary: metaForm.value.summary,

@@ -65,7 +65,7 @@ describe('织机智造平台 RBAC 权限与角色授权', () => {
     expect(await hasPermission('acc_tester_1', 'user:manage')).toBe(false);
   });
 
-  it('支持按角色为小程序/小游戏授予使用或协作权限', async () => {
+  it('ACL 授权只表达「可访问」：角色授权得到 view，作者与管理员才是 manage', async () => {
     const judgeRole = await platformDB.getRoleByCode('judge_demo');
     expect(judgeRole).not.toBeNull();
 
@@ -87,10 +87,18 @@ describe('织机智造平台 RBAC 权限与角色授权', () => {
     // Grant role access
     await platformDB.replaceProjectAcl(
       'mg_demo_game',
-      [{ subjectType: 'role', subjectId: judgeRole!.id, accessLevel: 'use' }],
+      [{ subjectType: 'role', subjectId: judgeRole!.id, accessLevel: 'view' }],
       'acc_owner',
     );
-    expect(await getUserProjectAccessLevel('acc_judge_1', 'mg_demo_game', 'acc_owner')).toBe('use');
+    expect(await getUserProjectAccessLevel('acc_judge_1', 'mg_demo_game', 'acc_owner')).toBe('view');
+
+    // 历史遗留档位（use/edit/manage）一律按 view 解释：授权不再承载写权限
+    await platformDB.replaceProjectAcl(
+      'mg_demo_game',
+      [{ subjectType: 'role', subjectId: judgeRole!.id, accessLevel: 'manage' }],
+      'acc_owner',
+    );
+    expect(await getUserProjectAccessLevel('acc_judge_1', 'mg_demo_game', 'acc_owner')).toBe('view');
 
     // Owner always has manage access
     expect(await getUserProjectAccessLevel('acc_owner', 'mg_demo_game', 'acc_owner')).toBe('manage');

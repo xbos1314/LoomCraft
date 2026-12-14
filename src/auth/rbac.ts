@@ -222,12 +222,14 @@ export function filterAllowedModelsForProfile<T extends { model: string }>(
   return models.filter((item) => allowSet.has(item.model));
 }
 
-const ACCESS_RANK: Record<platformDB.ProjectAccessLevel, number> = {
-  use: 1,
-  edit: 2,
-  manage: 3,
-};
-
+/**
+ * 项目访问判定。返回值只有两种含义：
+ * - `manage`：作者本人或管理员 —— 唯一的「可写」身份（改代码/构建/改版/发布/改授权）
+ * - `view`：被 ACL 授权的访问者 —— 只读（预览与产物，读不到源码）
+ *
+ * ACL 里存的历史档位（use/edit/manage）一律按 `view` 解释：
+ * 授权表达的是「能不能访问」，不再承载写权限。
+ */
 export async function getUserProjectAccessLevel(
   accountId: string,
   appId: string,
@@ -239,18 +241,12 @@ export async function getUserProjectAccessLevel(
     return 'manage';
   }
   const aclList = await platformDB.listProjectAcl(appId);
-  let bestLevel: platformDB.ProjectAccessLevel | null = null;
-  for (const entry of aclList) {
-    const matched =
+  const granted = aclList.some(
+    (entry) =>
       (entry.subjectType === 'user' && entry.subjectId === accountId) ||
-      (entry.subjectType === 'role' && profile.roleIds.includes(entry.subjectId));
-    if (matched) {
-      if (!bestLevel || ACCESS_RANK[entry.accessLevel] > ACCESS_RANK[bestLevel]) {
-        bestLevel = entry.accessLevel;
-      }
-    }
-  }
-  return bestLevel;
+      (entry.subjectType === 'role' && profile.roleIds.includes(entry.subjectId)),
+  );
+  return granted ? 'view' : null;
 }
 
 const DOC_ACCESS_RANK: Record<platformDB.DocumentAccessLevel, number> = {

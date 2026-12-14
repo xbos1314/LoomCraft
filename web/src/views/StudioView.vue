@@ -724,8 +724,8 @@
           <div class="preview-head-left">
             <select v-model="selectedTarget" class="select pane-select target-select">
               <option value="">请选择</option>
-              <optgroup v-if="projects.length" label="AI 智造作品">
-                <option v-for="p in projects" :key="p.appId" :value="`project:${p.appId}`">
+              <optgroup v-if="projectOptions.length" label="AI 智造作品">
+                <option v-for="p in projectOptions" :key="p.appId" :value="`project:${p.appId}`">
                   [{{ getProjectKindMeta(p.kind).shortLabel }}] {{ p.name }}
                 </option>
               </optgroup>
@@ -2302,6 +2302,12 @@ function onQuickStripWheel(e: WheelEvent) {
   }
 }
 const projects = ref<any[]>([]);
+/**
+ * 预览下拉只列「自己的作品」——管理员也一样。
+ * 作品归作者所有：授权只开放访问，别人（包括被授权的同事）不能在工坊里改你的作品，
+ * 因此这里也不需要「会话引用的共享作品」这类临时选项。
+ */
+const projectOptions = computed(() => projects.value);
 const documents = ref<any[]>([]);
 const selectedTarget = ref('');
 const previewKey = ref(1);
@@ -2412,7 +2418,7 @@ const selectedDocId = computed(() =>
 );
 
 const selectedProject = computed(() =>
-  selectedAppId.value ? projects.value.find((p) => p.appId === selectedAppId.value) || null : null,
+  selectedAppId.value ? projectOptions.value.find((p) => p.appId === selectedAppId.value) || null : null,
 );
 const previewIframeSrc = computed(() => {
   const url = selectedProject.value?.previewUrl || '';
@@ -2685,7 +2691,7 @@ function targetValueForCandidate(c: PreviewCandidate): string {
 
 async function findLatestTargetFromMessages(targetMessages: any[], allowRefresh = true): Promise<string> {
   const resolveFromLoaded = () => {
-    const knownProjects = new Set(projects.value.map((p) => p.appId));
+    const knownProjects = new Set(projectOptions.value.map((p) => p.appId));
     const knownDocs = new Set(documents.value.map((d) => d.id));
     let unmatchedProject = false;
     let unmatchedDoc = false;
@@ -2752,7 +2758,7 @@ async function handleIncomingArtifactMessage(msg: any) {
     msg.type === 'document';
 
   const pickMatched = () => {
-    const knownProjects = new Set(projects.value.map((p) => p.appId));
+    const knownProjects = new Set(projectOptions.value.map((p) => p.appId));
     const knownDocs = new Set(documents.value.map((d) => d.id));
     return candidates.find((c) => (c.kind === 'project' ? knownProjects.has(c.id) : knownDocs.has(c.id))) || null;
   };
@@ -3175,9 +3181,12 @@ async function refreshMessages() {
 
 async function loadProjects() {
   try {
-    const res = await api.listProjects({ scope: 'all', page_size: 100 });
+    // 预览选择器只列「自己的作品」：管理员同样如此，不能在这里挑别人的作品挂进自己的会话预览。
+    // 用服务端 scope=mine（按 project.accountId 归属过滤）而不是前端筛，避免分页后仍有越权项；
+    // 作品管理页（ProjectsView）需要全量可见性，那是另一条链路，不受此处影响。
+    const res = await api.listProjects({ scope: 'mine', page_size: 100 });
     projects.value = res.items || [];
-    if (selectedAppId.value && !projects.value.some((p) => p.appId === selectedAppId.value)) {
+    if (selectedAppId.value && !projectOptions.value.some((p) => p.appId === selectedAppId.value)) {
       selectedTarget.value = '';
     }
   } catch {

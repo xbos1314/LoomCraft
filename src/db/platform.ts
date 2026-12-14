@@ -12,7 +12,15 @@ let loadedDbPath = '';
 
 export type UserStatus = 'active' | 'disabled';
 export type RoleStatus = 'active' | 'disabled';
-export type ProjectAccessLevel = 'use' | 'edit' | 'manage';
+/**
+ * 项目访问档位。ACL 只有一档：`view`（只读访问）。
+ *
+ * `manage` 不来自 ACL，它是「作者本人 / 管理员」在判定层的内部等价物——
+ * 只有它意味着「可写」：改代码、构建、派发改版、改元信息、发布、改授权。
+ * 历史上库里可能还留着 `use` / `edit` / `manage` 三种值，读出来一律按 `view` 处理，
+ * 因为「授权 = 授权访问」，不再承载写权限。
+ */
+export type ProjectAccessLevel = 'view' | 'manage';
 export type DocumentAccessLevel = 'read' | 'edit' | 'manage';
 export type AgentVisibility = 'private' | 'authorized' | 'public';
 export type AgentReviewStatus = 'none' | 'pending_review' | 'approved' | 'rejected';
@@ -1116,7 +1124,7 @@ export async function listProjectAclBySubject(
 
 export async function replaceProjectAcl(
   appId: string,
-  entries: Array<{ subjectType: AclSubjectType; subjectId: string; accessLevel: ProjectAccessLevel }>,
+  entries: Array<{ subjectType: AclSubjectType; subjectId: string; accessLevel?: ProjectAccessLevel }>,
   createdBy: string,
 ): Promise<ProjectAclRecord[]> {
   return withDb((database) => {
@@ -1132,7 +1140,8 @@ export async function replaceProjectAcl(
           appId,
           entry.subjectType,
           entry.subjectId,
-          entry.accessLevel || 'use',
+          // 授权只表达「可访问」，落库统一写 view，不保留任何写权限语义
+          'view',
           createdBy,
           now,
         ],
@@ -1148,7 +1157,7 @@ export async function upsertProjectAclEntry(params: {
   appId: string;
   subjectType: AclSubjectType;
   subjectId: string;
-  accessLevel: ProjectAccessLevel;
+  accessLevel?: ProjectAccessLevel;
   createdBy: string;
 }): Promise<ProjectAclRecord> {
   return withDb((database) => {
@@ -1158,7 +1167,7 @@ export async function upsertProjectAclEntry(params: {
       `INSERT INTO project_acl (id, app_id, subject_type, subject_id, access_level, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(app_id, subject_type, subject_id) DO UPDATE SET access_level = excluded.access_level`,
-      [id, params.appId, params.subjectType, params.subjectId, params.accessLevel, params.createdBy, now],
+      [id, params.appId, params.subjectType, params.subjectId, 'view', params.createdBy, now],
     );
     const res = database.exec(
       `SELECT * FROM project_acl WHERE app_id = ? AND subject_type = ? AND subject_id = ?`,
@@ -1559,7 +1568,8 @@ function rowToProjectAcl(columns: readonly string[], row: readonly unknown[]): P
     appId: String(map.app_id),
     subjectType: String(map.subject_type) as AclSubjectType,
     subjectId: String(map.subject_id),
-    accessLevel: String(map.access_level || 'use') as ProjectAccessLevel,
+    // 存量数据可能是 use/edit/manage，一律按只读访问对待（写权限只属于作者与管理员）
+    accessLevel: 'view' as ProjectAccessLevel,
     createdBy: String(map.created_by ?? ''),
     createdAt: Number(map.created_at ?? 0),
   };

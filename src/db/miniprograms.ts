@@ -96,6 +96,8 @@ export interface MiniprogramRelease {
   submittedBy: string;
   reviewedBy: string;
   reviewNote: string;
+  /** 该版本申请的可见性（public/passcode），审核通过时才写到项目上；空串表示不涉及变更。 */
+  requestedVisibility: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -325,10 +327,14 @@ async function initDb(): Promise<SqlDatabase> {
       submitted_by TEXT NOT NULL DEFAULT '',
       reviewed_by TEXT NOT NULL DEFAULT '',
       review_note TEXT NOT NULL DEFAULT '',
+      requested_visibility TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     )
   `);
+  // 放开可见性（公开/口令）要过审核：作者提交发布时把目标可见性挂在这一版上，
+  // 审核通过才真正写到项目上，驳回则丢弃。
+  tryAlter(db, `ALTER TABLE miniprogram_releases ADD COLUMN requested_visibility TEXT NOT NULL DEFAULT ''`);
   db.run(`
     CREATE TABLE IF NOT EXISTS minigame_scores (
       id TEXT PRIMARY KEY,
@@ -886,15 +892,17 @@ export async function createMiniprogramRelease(params: {
   submittedBy: string;
   reviewedBy?: string;
   reviewNote?: string;
+  requestedVisibility?: string;
 }): Promise<MiniprogramRelease> {
   return withDb((database) => {
     const now = Date.now();
     const id = `rel_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const requestedVisibility = params.requestedVisibility || '';
     database.run(
       `INSERT INTO miniprogram_releases (
         id, app_id, version, changelog, snapshot_dir, validation_report_json,
-        status, submitted_by, reviewed_by, review_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        status, submitted_by, reviewed_by, review_note, requested_visibility, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         params.appId,
@@ -906,6 +914,7 @@ export async function createMiniprogramRelease(params: {
         params.submittedBy,
         params.reviewedBy || '',
         params.reviewNote || '',
+        requestedVisibility,
         now,
         now,
       ],
@@ -921,6 +930,7 @@ export async function createMiniprogramRelease(params: {
       submittedBy: params.submittedBy,
       reviewedBy: params.reviewedBy || '',
       reviewNote: params.reviewNote || '',
+      requestedVisibility,
       createdAt: now,
       updatedAt: now,
     };
@@ -1196,6 +1206,7 @@ function rowToRelease(columns: readonly string[], row: readonly unknown[]): Mini
     submittedBy: String(map.submitted_by ?? ''),
     reviewedBy: String(map.reviewed_by ?? ''),
     reviewNote: String(map.review_note ?? ''),
+    requestedVisibility: String(map.requested_visibility ?? ''),
     createdAt: Number(map.created_at ?? 0),
     updatedAt: Number(map.updated_at ?? 0),
   };

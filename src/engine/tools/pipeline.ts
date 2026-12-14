@@ -213,7 +213,10 @@ export class ToolPipeline {
       if (kind === 'project') {
         const project = await miniprogramDB.getMiniprogramByAppId(targetId);
         if (!project) return true; // not created yet: tools return "not found" themselves
-        return project.accountId === ctx.accountId || ctx.isSuperAdmin;
+        // 写权只属于作者与管理员（超管 / project:manage_all）。ACL 授权只开放访问，
+        // 不构成写权限——这与 HTTP 层 getUserProjectAccessLevel 的口径必须一致。
+        const isAdmin = ctx.isSuperAdmin || ctx.permissions.has('project:manage_all') || ctx.permissions.has('*');
+        return project.accountId === ctx.accountId || isAdmin;
       }
       if (kind === 'document') {
         const doc = await documentsDB.getDocumentById(targetId);

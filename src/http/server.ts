@@ -247,7 +247,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
       } else if (parsedUrl.pathname === "/api/auth/me" && req.method === "GET") {
         await handleAuthMe(res, req, ctx);
       } else if (parsedUrl.pathname === "/api/directory/users" && req.method === "GET") {
-        await handleDirectoryUsers(res, req, ctx);
+        await handleDirectoryUsers(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname === "/api/admin/overview" && req.method === "GET") {
         await handleAdminOverview(res, req, ctx);
       } else if (parsedUrl.pathname === "/api/admin/seed-demo" && req.method === "POST") {

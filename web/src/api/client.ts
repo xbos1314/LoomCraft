@@ -344,7 +344,11 @@ export const api = {
     ),
 
   // Directory
-  directoryUsers: () => apiRequest<{ items: any[] }>('/api/directory/users'),
+  /** 授权选人用：按「登录用户名」完整匹配（昵称/前缀/模糊一律不命中），不再返回全量用户名单。 */
+  directoryUsers: (keyword = '') =>
+    apiRequest<{ items: any[]; keywordRequired?: boolean; minKeywordLength?: number }>(
+      `/api/directory/users${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`,
+    ),
 
   // Users
   listUsers: (params: Record<string, string | number> = {}) => {
