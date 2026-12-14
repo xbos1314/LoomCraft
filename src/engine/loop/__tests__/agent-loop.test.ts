@@ -380,6 +380,9 @@ describe('AgentLoop (turn/step state machine)', () => {
       yield { event: { type: 'text_delta', delta: '正在生成' }, modelId: 'test/model' };
       await new Promise<void>((resolve) => {
         releaseStream = resolve;
+        // 消费方可能在生成器走到这里之前就已 abort（并行跑测试、worker 被抢占时很常见）。
+        // 先补一次 already-aborted 检查，否则监听器永远等不到事件，用例会挂到 30s 超时。
+        if (signal.aborted) return resolve();
         signal.addEventListener('abort', () => resolve(), { once: true });
       });
       yield { event: { type: 'done', stopReason: signal.aborted ? 'aborted' : 'end_turn' }, modelId: 'test/model' };
@@ -809,6 +812,7 @@ describe('LoomAgentEngine turn delegation', () => {
     const router = scriptedRouter(async function* ({ signal }) {
       yield { event: { type: 'text_delta', delta: 'partial' }, modelId: 'test/model' };
       await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
         signal.addEventListener('abort', () => resolve(), { once: true });
       });
       yield { event: { type: 'done', stopReason: 'aborted' }, modelId: 'test/model' };

@@ -1,16 +1,56 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, beforeAll, afterAll, afterEach } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
-import { parseDatasetFromBuffer, parseDatasetFromText } from './dataset-parser.js';
-import { initializeDashboardTemplate } from './dashboard-base.js';
-import { validateDashboardProject, validateMiniprogramProject } from './validator.js';
-import { getMiniprogramProjectDir } from './storage.js';
 
 const serverSource = fs.readFileSync(new URL('../http/server.ts', import.meta.url), 'utf8');
 
+/**
+ * `storage.ts` 在模块求值时就执行 `path.join(resolveLoomCraftDataDir(), 'miniprogram')`，
+ * 也就是说工程根目录在 import 那一刻就固定了。静态 import 会让这个测试直接读写真实的
+ * `~/.loomcraft/miniprogram/`（既污染线上数据目录，也让清理逻辑有机会删到真实工程），
+ * 所以这里必须在 `beforeAll` 里先改 `LOOMCRAFT_DATA_DIR`，再动态 import。
+ */
+type DatasetParserModule = typeof import('./dataset-parser.js');
+type DashboardBaseModule = typeof import('./dashboard-base.js');
+type ValidatorModule = typeof import('./validator.js');
+type StorageModule = typeof import('./storage.js');
+
+let parseDatasetFromBuffer: DatasetParserModule['parseDatasetFromBuffer'];
+let parseDatasetFromText: DatasetParserModule['parseDatasetFromText'];
+let initializeDashboardTemplate: DashboardBaseModule['initializeDashboardTemplate'];
+let validateDashboardProject: ValidatorModule['validateDashboardProject'];
+let validateMiniprogramProject: ValidatorModule['validateMiniprogramProject'];
+let getMiniprogramProjectDir: StorageModule['getMiniprogramProjectDir'];
+
+let tmpDataDir = '';
+const prevDataDir = process.env.LOOMCRAFT_DATA_DIR;
+const createdAppIds: string[] = [];
+
 describe('LoomDataV 可视化大屏基座、数据解析与静态规范门禁', () => {
-  const createdAppIds: string[] = [];
+  beforeAll(async () => {
+    tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loomcraft-dashboard-test-'));
+    process.env.LOOMCRAFT_DATA_DIR = tmpDataDir;
+
+    ({ parseDatasetFromBuffer, parseDatasetFromText } = await import('./dataset-parser.js'));
+    ({ initializeDashboardTemplate } = await import('./dashboard-base.js'));
+    ({ validateDashboardProject, validateMiniprogramProject } = await import('./validator.js'));
+    ({ getMiniprogramProjectDir } = await import('./storage.js'));
+
+    // 不变量：工程根目录必须落在临时数据目录下。若哪天有人把上面的 import 改回静态写法，
+    // 这里会立刻失败，而不是又悄悄往 ~/.loomcraft 里建目录。
+    const expectedRoot = path.join(tmpDataDir, 'miniprogram');
+    if (getMiniprogramProjectDir('probe') !== path.join(expectedRoot, 'probe')) {
+      throw new Error(`工程目录未隔离到临时数据目录：${getMiniprogramProjectDir('probe')}`);
+    }
+  });
+
+  afterAll(() => {
+    if (prevDataDir === undefined) delete process.env.LOOMCRAFT_DATA_DIR;
+    else process.env.LOOMCRAFT_DATA_DIR = prevDataDir;
+    if (tmpDataDir) fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  });
 
   afterEach(() => {
     for (const appId of createdAppIds.splice(0)) {
