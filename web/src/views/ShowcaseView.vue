@@ -100,6 +100,17 @@
                   <span class="badge badge-green">v{{ item.publishedVersion || 1 }}</span>
                 </div>
               </div>
+              <!-- 新窗口打开：放封面右上角。原来挤在底部操作栏第 4 个位置，
+                   卡片最窄（294px）时会被挤出边界、被 overflow:hidden 裁掉。 -->
+              <a
+                class="cover-open-btn"
+                :href="item.publicUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="新窗口打开"
+              >
+                <SvgIcon name="external" :size="14" />
+              </a>
             </div>
             <div class="app-body">
               <h3>{{ item.name }}</h3>
@@ -125,9 +136,6 @@
                   <SvgIcon name="radio" :size="13" />
                   <span>投屏</span>
                 </button>
-                <a class="btn btn-sm btn-icon" :href="item.publicUrl" target="_blank" title="新窗口打开">
-                  <SvgIcon name="external" :size="13" />
-                </a>
               </div>
             </div>
           </div>
@@ -1151,15 +1159,50 @@ onUnmounted(() => {
   z-index: 2;
   top: 10px;
   left: 10px;
-  right: 10px;
+  /* 右侧留出 46px 给封面右上角的「新窗口打开」按钮，避免徽章压在按钮上 */
+  right: 46px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  min-width: 0;
 }
 .poster-cat-badge {
   background: rgba(15, 23, 42, 0.65);
   color: #e2e8f0;
   border-color: rgba(255, 255, 255, 0.16);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 封面右上角「新窗口打开」：独立于底部操作栏，卡片再窄也不会被挤出边界 */
+.cover-open-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  opacity: 0.92;
+  transition: opacity 0.18s ease, background 0.18s ease, transform 0.18s ease;
+}
+.cover-open-btn:hover {
+  opacity: 1;
+  background: rgba(15, 23, 42, 0.82);
+  transform: translateY(-1px);
+}
+.cover-open-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--brand-1, #6366f1);
+  outline-offset: 2px;
 }
 .app-body { padding: 16px; display: flex; flex-direction: column; flex: 1; gap: 10px; }
 .app-body h3 {
@@ -1190,7 +1233,19 @@ onUnmounted(() => {
 }
 .app-meta { margin-top: auto; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); gap: 6px; flex-wrap: wrap; }
 .inline-stat { display: inline-flex; align-items: center; gap: 4px; }
-.app-actions { display: flex; gap: 7px; margin-top: 4px; }
+/* 底部操作栏：主按钮吃掉剩余空间并可收缩，次要按钮不收缩。
+   之前四个按钮 nowrap 且都不收缩，卡片最窄时最后一个会被挤出卡片、被裁掉。 */
+.app-actions { display: flex; gap: 6px; margin-top: 4px; min-width: 0; }
+.app-actions > .btn { min-width: 0; }
+.app-actions > .btn-sm { padding: 6px 9px; }
+.app-actions > .btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-actions > .btn > svg { flex: 0 0 auto; }
+.app-actions > .btn:not(:first-child) { flex: 0 0 auto; }
 .stage-btn {
   border-color: rgba(6, 182, 212, 0.34);
   color: #38bdf8;
