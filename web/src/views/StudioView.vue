@@ -185,59 +185,76 @@
             <div class="msg-bubble" :class="{ 'msg-bubble--media': hasPrimaryMedia(m) }">
               <!-- 1. Attached media / files (supports single and multiple attachments) -->
               <template v-if="hasPrimaryMedia(m)">
+                <!-- 图片一律先渲染成占位卡片，点了才去取原图（避免一次会话里几十张大图直接下载解码）。 -->
                 <div
                   v-if="getMessageImageAttachments(m).length === 1"
-                  class="msg-media-block"
+                  class="msg-image-chip"
+                  role="button"
+                  tabindex="0"
+                  :title="`点击预览 ${getMessageImageAttachments(m)[0].fileName || '图片'}`"
+                  @click="openMessageImage(m, 0)"
+                  @keydown.enter.prevent="openMessageImage(m, 0)"
+                  @keydown.space.prevent="openMessageImage(m, 0)"
                 >
-                  <img
-                    class="msg-media-img"
-                    :src="resolveMediaUrl(getMessageImageAttachments(m)[0].fileUrl)"
-                    :alt="getMessageImageAttachments(m)[0].fileName || '图片'"
-                    loading="lazy"
-                    @click="openImageLightbox(resolveMediaUrl(getMessageImageAttachments(m)[0].fileUrl), getMessageImageAttachments(m)[0].fileName || '图片')"
-                  />
-                  <div v-if="getMessageImageAttachments(m)[0].fileName" class="msg-media-caption">
-                    <span class="msg-media-caption__name" :title="getMessageImageAttachments(m)[0].fileName">{{ getMessageImageAttachments(m)[0].fileName }}</span>
-                    <button
-                      type="button"
-                      class="msg-media-caption__btn"
-                      title="下载图片"
-                      @click="downloadChatFile(getMessageImageAttachments(m)[0].fileUrl, getMessageImageAttachments(m)[0].fileName || 'image.png')"
-                    >
-                      <SvgIcon name="download" :size="12" />
-                    </button>
-                  </div>
+                  <span class="msg-image-chip__ico"><SvgIcon name="image" :size="15" /></span>
+                  <span class="msg-image-chip__body">
+                    <span class="msg-image-chip__name" :title="getMessageImageAttachments(m)[0].fileName || '图片'">{{ getMessageImageAttachments(m)[0].fileName || '图片' }}</span>
+                    <span class="msg-image-chip__meta">
+                      点击预览<span v-if="getMessageImageAttachments(m)[0].fileSize"> · {{ formatFileSize(getMessageImageAttachments(m)[0].fileSize || 0) }}</span>
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    class="msg-image-chip__btn"
+                    title="下载图片"
+                    @click.stop="downloadChatFile(getMessageImageAttachments(m)[0].fileUrl, getMessageImageAttachments(m)[0].fileName || 'image.png')"
+                  >
+                    <SvgIcon name="download" :size="13" />
+                  </button>
                 </div>
 
                 <div
                   v-else-if="getMessageImageAttachments(m).length > 1"
-                  class="msg-media-grid"
-                  :class="{ 'msg-media-grid--three': getMessageImageAttachments(m).length === 3 || getMessageImageAttachments(m).length >= 5 }"
+                  class="msg-image-stack"
                 >
                   <div
-                    v-for="(att, attIdx) in getMessageImageAttachments(m)"
+                    v-for="(att, attIdx) in visibleImageAttachments(m)"
                     :key="`${att.fileUrl}_${attIdx}`"
-                    class="msg-media-grid__item"
+                    class="msg-image-chip msg-image-chip--compact"
+                    role="button"
+                    tabindex="0"
+                    :title="`点击预览 ${att.fileName || `图片 ${attIdx + 1}`}`"
+                    @click="openMessageImage(m, attIdx)"
+                    @keydown.enter.prevent="openMessageImage(m, attIdx)"
+                    @keydown.space.prevent="openMessageImage(m, attIdx)"
                   >
-                    <img
-                      class="msg-media-grid__img"
-                      :src="resolveMediaUrl(att.fileUrl)"
-                      :alt="att.fileName || `图片 ${attIdx + 1}`"
-                      loading="lazy"
-                      @click="openImageLightbox(resolveMediaUrl(att.fileUrl), att.fileName || `图片 ${attIdx + 1}`)"
-                    />
-                    <div v-if="att.fileName" class="msg-media-caption msg-media-caption--compact">
-                      <span class="msg-media-caption__name" :title="att.fileName">{{ att.fileName }}</span>
-                      <button
-                        type="button"
-                        class="msg-media-caption__btn"
-                        title="下载图片"
-                        @click="downloadChatFile(att.fileUrl, att.fileName || 'image.png')"
-                      >
-                        <SvgIcon name="download" :size="12" />
-                      </button>
-                    </div>
+                    <span class="msg-image-chip__ico"><SvgIcon name="image" :size="14" /></span>
+                    <span class="msg-image-chip__body">
+                      <span class="msg-image-chip__name" :title="att.fileName || `图片 ${attIdx + 1}`">{{ att.fileName || `图片 ${attIdx + 1}` }}</span>
+                      <span v-if="att.fileSize" class="msg-image-chip__meta">{{ formatFileSize(att.fileSize) }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="msg-image-chip__btn"
+                      title="下载图片"
+                      @click.stop="downloadChatFile(att.fileUrl, att.fileName || 'image.png')"
+                    >
+                      <SvgIcon name="download" :size="13" />
+                    </button>
                   </div>
+                  <button
+                    v-if="getMessageImageAttachments(m).length > IMAGE_CHIP_PREVIEW_LIMIT"
+                    type="button"
+                    class="msg-image-more"
+                    @click="toggleImageGroup(m.id)"
+                  >
+                    <SvgIcon :name="isImageGroupExpanded(m.id) ? 'chevron-up' : 'chevron-down'" :size="13" />
+                    <span>
+                      {{ isImageGroupExpanded(m.id)
+                        ? '收起'
+                        : `展开其余 ${getMessageImageAttachments(m).length - IMAGE_CHIP_PREVIEW_LIMIT} 张` }}
+                    </span>
+                  </button>
                 </div>
 
                 <template
@@ -356,27 +373,32 @@
               <!-- 3. Local file links extracted from Markdown (parity with MiniProgram local-file-links) -->
               <div v-if="getMessageLocalFiles(m).length" class="msg-local-files">
                 <template v-for="lf in getMessageLocalFiles(m)" :key="lf.path">
-                  <div v-if="lf.type === 'image'" class="msg-media-block">
-                    <img
-                      class="msg-media-img"
-                      :src="buildLocalFileViewUrl(lf.path)"
-                      :alt="lf.label"
-                      loading="lazy"
-                      @click="openImageLightbox(buildLocalFileViewUrl(lf.path), lf.label)"
-                    />
-                    <div class="msg-media-caption">
-                      <span class="msg-media-caption__name" :title="lf.path">{{ lf.label }}</span>
-                      <a
-                        class="msg-media-caption__btn"
-                        :href="buildLocalFileViewUrl(lf.path)"
-                        :download="lf.fileName"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="打开/下载图片"
-                      >
-                        <SvgIcon name="download" :size="12" />
-                      </a>
-                    </div>
+                  <div
+                    v-if="lf.type === 'image'"
+                    class="msg-image-chip"
+                    role="button"
+                    tabindex="0"
+                    :title="`点击预览 ${lf.label}`"
+                    @click="openImageLightbox(buildLocalFileViewUrl(lf.path), lf.label)"
+                    @keydown.enter.prevent="openImageLightbox(buildLocalFileViewUrl(lf.path), lf.label)"
+                    @keydown.space.prevent="openImageLightbox(buildLocalFileViewUrl(lf.path), lf.label)"
+                  >
+                    <span class="msg-image-chip__ico"><SvgIcon name="image" :size="15" /></span>
+                    <span class="msg-image-chip__body">
+                      <span class="msg-image-chip__name" :title="lf.path">{{ lf.label }}</span>
+                      <span class="msg-image-chip__meta">点击预览</span>
+                    </span>
+                    <a
+                      class="msg-image-chip__btn"
+                      :href="buildLocalFileViewUrl(lf.path)"
+                      :download="lf.fileName"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="打开/下载图片"
+                      @click.stop
+                    >
+                      <SvgIcon name="download" :size="13" />
+                    </a>
                   </div>
                   <div v-else-if="lf.type === 'video'" class="msg-media-block">
                     <video
@@ -1221,7 +1243,29 @@
           </div>
         </div>
         <div class="media-lightbox__body">
+          <button
+            v-if="imageLightbox.items.length > 1"
+            type="button"
+            class="media-lightbox__nav media-lightbox__nav--prev"
+            title="上一张（←）"
+            @click="stepImageLightbox(-1)"
+          >
+            <SvgIcon name="chevron-left" :size="18" />
+          </button>
           <img :src="imageLightbox.url" :alt="imageLightbox.name || '图片预览'" class="media-lightbox__img" />
+          <button
+            v-if="imageLightbox.items.length > 1"
+            type="button"
+            class="media-lightbox__nav media-lightbox__nav--next"
+            title="下一张（→）"
+            @click="stepImageLightbox(1)"
+          >
+            <SvgIcon name="chevron-right" :size="18" />
+          </button>
+        </div>
+        <div v-if="imageLightbox.items.length > 1" class="media-lightbox__foot">
+          <span>{{ imageLightbox.index + 1 }} / {{ imageLightbox.items.length }}</span>
+          <span class="media-lightbox__hint">← → 切换 · Esc 关闭</span>
         </div>
       </div>
     </div>
@@ -1512,10 +1556,18 @@ let liveFinishTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 /** Only auto-scroll while the reader is parked near the bottom. */
 let stickToBottom = true;
 
-const imageLightbox = ref<{ visible: boolean; url: string; name: string }>({
+const imageLightbox = ref<{
+  visible: boolean;
+  url: string;
+  name: string;
+  items: Array<{ url: string; name: string }>;
+  index: number;
+}>({
   visible: false,
   url: '',
   name: '',
+  items: [],
+  index: 0,
 });
 
 const chatDocxHostRef = ref<HTMLElement | null>(null);
@@ -1660,6 +1712,35 @@ function getAttachmentMediaKind(att: NormalizedAttachment, fallbackContentType?:
 
 function getMessageImageAttachments(m: any): NormalizedAttachment[] {
   return getMessageAttachments(m).filter((att) => getAttachmentMediaKind(att, m?.contentType) === 'image');
+}
+
+/**
+ * 图片默认只列文件名、不加载原图：一屏十几张大图时，浏览器会把它们全部下载并解码，
+ * 长会话直接卡住。这里默认只露前几张，其余折叠，点条目才在灯箱里取原图。
+ */
+const IMAGE_CHIP_PREVIEW_LIMIT = 3;
+const expandedImageGroups = ref<Record<string, boolean>>({});
+
+function isImageGroupExpanded(messageId: string | number) {
+  return !!expandedImageGroups.value[String(messageId)];
+}
+
+function toggleImageGroup(messageId: string | number) {
+  const key = String(messageId);
+  expandedImageGroups.value = { ...expandedImageGroups.value, [key]: !expandedImageGroups.value[key] };
+}
+
+function visibleImageAttachments(m: any): NormalizedAttachment[] {
+  const all = getMessageImageAttachments(m);
+  return isImageGroupExpanded(m?.id) ? all : all.slice(0, IMAGE_CHIP_PREVIEW_LIMIT);
+}
+
+function openMessageImage(m: any, index: number) {
+  const items = getMessageImageAttachments(m).map((att, i) => ({
+    url: resolveMediaUrl(att.fileUrl),
+    name: att.fileName || `图片 ${i + 1}`,
+  }));
+  openImageGallery(items, index);
 }
 
 function getMessageNonImageAttachments(m: any): NormalizedAttachment[] {
@@ -1984,7 +2065,33 @@ function hasVisibleMessageText(m: any): boolean {
 
 function openImageLightbox(url: string, name = '图片') {
   if (!url) return;
-  imageLightbox.value = { visible: true, url, name };
+  openImageGallery([{ url, name }], 0);
+}
+
+/** 一条消息里有多张图时，点任意一张都能在灯箱里左右翻，不用反复关掉再点。 */
+function openImageGallery(items: Array<{ url: string; name: string }>, index: number) {
+  const list = items.filter((item) => item && item.url);
+  if (!list.length) return;
+  const safeIndex = Math.min(Math.max(index, 0), list.length - 1);
+  imageLightbox.value = {
+    visible: true,
+    url: list[safeIndex].url,
+    name: list[safeIndex].name,
+    items: list,
+    index: safeIndex,
+  };
+}
+
+function stepImageLightbox(delta: number) {
+  const { items, index, visible } = imageLightbox.value;
+  if (!visible || items.length < 2) return;
+  const next = (index + delta + items.length) % items.length;
+  imageLightbox.value = {
+    ...imageLightbox.value,
+    url: items[next].url,
+    name: items[next].name,
+    index: next,
+  };
 }
 
 function closeImageLightbox() {
@@ -4135,6 +4242,23 @@ async function dispatchVisualEdit() {
 }
 
 function onVisualPickerKeyDown(e: KeyboardEvent) {
+  if (imageLightbox.value.visible) {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepImageLightbox(-1);
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepImageLightbox(1);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeImageLightbox();
+      return;
+    }
+  }
   if (e.key !== 'Escape' || !visualPickMode.value) return;
   if (pickedElement.value) {
     clearPickedElement();
@@ -5615,54 +5739,109 @@ onUnmounted(() => {
 .msg-media-block:last-of-type {
   margin-bottom: 0;
 }
-.msg-media-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  min-width: min(300px, 100%);
-  margin-bottom: 6px;
-}
-.msg-media-grid--three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  min-width: min(390px, 100%);
-}
-.msg-media-grid__item {
+/* 图片消息：默认只渲染文件名占位卡片，点开灯箱时才真正去取原图。
+   一张消息带十几张大图时，旧写法会让浏览器一次性下载并解码全部图片。 */
+.msg-image-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  min-width: min(280px, 100%);
+  margin-bottom: 6px;
+}
+.msg-image-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.26);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  color: inherit;
+  text-align: left;
+  cursor: zoom-in;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.msg-image-chip:hover,
+.msg-image-chip:focus-visible {
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(15, 23, 42, 0.42);
+  outline: none;
+}
+.msg-image-chip--compact {
+  padding: 6px 9px;
+  gap: 8px;
+}
+.msg-image-chip__ico {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.2);
+  color: #a5b4fc;
+}
+.msg-image-chip--compact .msg-image-chip__ico {
+  width: 26px;
+  height: 26px;
+}
+.msg-image-chip__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
   min-width: 0;
 }
-.msg-media-grid__img {
-  display: block;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  max-height: 200px;
-  border-radius: 10px;
-  cursor: zoom-in;
-  background: rgba(15, 23, 42, 0.35);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  object-fit: cover;
-  transition: transform 0.16s ease, border-color 0.16s ease;
+.msg-image-chip__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.msg-media-grid__img:hover {
-  transform: scale(1.015);
-  border-color: rgba(255, 255, 255, 0.45);
-}
-.msg-media-caption--compact {
+.msg-image-chip__meta {
   font-size: 11px;
-  gap: 4px;
+  opacity: 0.72;
 }
-.msg-media-img {
-  display: block;
-  max-width: 100%;
-  max-height: 320px;
-  width: auto;
-  height: auto;
-  border-radius: 10px;
-  cursor: zoom-in;
-  background: rgba(15, 23, 42, 0.35);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  object-fit: contain;
+.msg-image-chip__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.22);
+  color: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.msg-image-chip__btn:hover {
+  border-color: rgba(148, 163, 184, 0.6);
+  background: rgba(99, 102, 241, 0.3);
+}
+.msg-image-more {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px dashed rgba(148, 163, 184, 0.4);
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.85;
+  cursor: pointer;
+}
+.msg-image-more:hover {
+  opacity: 1;
+  border-color: rgba(148, 163, 184, 0.7);
 }
 .msg-media-video {
   display: block;
@@ -5923,12 +6102,53 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .media-lightbox__body {
+  position: relative;
   padding: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: auto;
   background: rgba(2, 6, 23, 0.45);
+}
+.media-lightbox__nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(2, 6, 23, 0.62);
+  color: #e2e8f0;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.media-lightbox__nav:hover {
+  background: rgba(99, 102, 241, 0.55);
+  border-color: rgba(148, 163, 184, 0.7);
+}
+.media-lightbox__nav--prev {
+  left: 10px;
+}
+.media-lightbox__nav--next {
+  right: 10px;
+}
+.media-lightbox__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px 10px;
+  font-size: 11.5px;
+  border-top: 1px solid var(--border-subtle);
+  opacity: 0.8;
+}
+.media-lightbox__hint {
+  opacity: 0.72;
 }
 .media-lightbox__img {
   max-width: 86vw;
