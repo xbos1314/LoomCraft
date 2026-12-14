@@ -399,6 +399,11 @@ export const api = {
     apiRequest<any>(`/api/promo/${encodeURIComponent(appId)}/render-poster`, { method: 'POST', body: payload }),
   renderPromoVideo: (appId: string, payload: { fps?: number } = {}) =>
     apiRequest<any>(`/api/promo/${encodeURIComponent(appId)}/render-video`, { method: 'POST', body: payload }),
+  /** 视频渲染是后台任务：POST 立刻返回 job_id，再按 job_id 轮询进度。 */
+  getPromoRenderJob: (appId: string, jobId: string) =>
+    apiRequest<any>(`/api/promo/${encodeURIComponent(appId)}/render-jobs/${encodeURIComponent(jobId)}`),
+  getActivePromoRenderJob: (appId: string) =>
+    apiRequest<{ job: any | null }>(`/api/promo/${encodeURIComponent(appId)}/render-jobs/current`),
   deletePromoRender: (appId: string, asset: 'video' | 'poster') =>
     apiRequest<any>(`/api/promo/${encodeURIComponent(appId)}/renders/${asset}`, { method: 'DELETE' }),
   getProject: (appId: string) => apiRequest<any>(`/api/projects/${encodeURIComponent(appId)}`),

@@ -120,6 +120,7 @@ import {
   handlePromoRender,
   handlePromoRenderAssetDelete,
   handlePromoRenderAssetDownload,
+  handlePromoRenderJobGet,
   handlePromoRendersList,
   handleProjectAccessRequest,
   handleProjectAccessRequestDecide,
@@ -325,6 +326,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<http.
         await handlePromoRenderAssetDownload(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/api\/promo\/[^/]+\/renders\/(video|poster)$/) && req.method === "DELETE") {
         await handlePromoRenderAssetDelete(res, req, parsedUrl, ctx);
+      } else if (parsedUrl.pathname.match(/^\/api\/promo\/[^/]+\/render-jobs\/[^/]+$/) && req.method === "GET") {
+        await handlePromoRenderJobGet(res, req, parsedUrl, ctx);
       } else if (parsedUrl.pathname.match(/^\/api\/promo\/[^/]+\/render-video$/) && req.method === "POST") {
         await handlePromoRender(res, req, parsedUrl, ctx, "video");
       } else if (parsedUrl.pathname.match(/^\/api\/promo\/[^/]+\/render-poster$/) && req.method === "POST") {

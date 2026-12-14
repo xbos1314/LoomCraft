@@ -56,6 +56,12 @@ import {
   type PromoRenderAssetKind,
   type PromoRenderAssetMeta,
 } from '../miniprogram/promo-renderer.js';
+import {
+  getActivePromoRenderJob,
+  getPromoRenderJob,
+  startPromoRenderJob,
+  type PromoRenderJobSnapshot,
+} from '../miniprogram/render-jobs.js';
 import { getProjectKindMeta, isProjectKind, normalizeProjectKind as normalizeKindMeta } from '../miniprogram/kind-meta.js';
 import {
   parseDatasetFromBuffer,
@@ -2302,6 +2308,11 @@ export async function handlePromoRenderAssetDelete(
  * Strictly author-only: renders the deterministic LoomMotion stage via Headless Chrome (+ FFmpeg for 1080p MP4)
  * and overwrites the single canonical artifact stored inside <project.rootDir>/renders/ (no cloud-file bloat
  * and no unsolicited chat messages). Other visitors directly download the pre-rendered project artifact.
+ *
+ * 视频走异步任务：一条 45 秒的 1080p 片子要逐帧截图 1350 张、实测 140 秒上下，
+ * 同步等待会被 nginx 之类的中间层提前切断（前端 504、成品稍后才落盘）。
+ * 这里立刻返回 202 + job_id，前端轮询 GET /api/promo/:appId/render-jobs/:jobId。
+ * 海报是单帧截图，秒级完成，仍然同步返回。
  */
 export async function handlePromoRender(
   res: http.ServerResponse,
@@ -2341,14 +2352,30 @@ export async function handlePromoRender(
     body = {};
   }
 
+  if (renderType === 'video') {
+    const started = startPromoRenderJob({
+      appId,
+      kind: 'video',
+      run: async ({ report }) => {
+        // 排队期间作者可能重新构建过作品，任务真正开跑时再取一次最新的构建目录
+        const latest = (await miniprogramDB.getMiniprogramByAppId(appId)) ?? project;
+        const rendered = await renderPromoVideo(latest, { fps: body.fps, onProgress: report });
+        savePromoRenderAsset(latest, 'video', rendered, viewer.accountId);
+      },
+    });
+    // 同一工程只允许一条渲染任务；重复点击复用已在跑的那条，不再起第二条
+    sendJson(res, 202, {
+      code: 0,
+      data: { ...formatPromoRenderJob(started.job), reused: !started.created },
+    });
+    return;
+  }
+
   try {
-    const rendered =
-      renderType === 'video'
-        ? await renderPromoVideo(project, { fps: body.fps })
-        : await renderPromoPoster(project, {
-            mode: body.mode === 'video' ? 'video' : 'poster',
-            timestamp: body.timestamp,
-          });
+    const rendered = await renderPromoPoster(project, {
+      mode: body.mode === 'video' ? 'video' : 'poster',
+      timestamp: body.timestamp,
+    });
 
     const savedMeta = savePromoRenderAsset(project, renderType, rendered, viewer.accountId);
     const formatted = formatPromoRenderAsset(appId, savedMeta)!;
@@ -2361,4 +2388,69 @@ export async function handlePromoRender(
     logger.error(`handlePromoRender(${renderType}, ${appId}) failed: ${err}`);
     sendJson(res, 500, { code: 5000, error: err?.message || '服务端渲染失败' });
   }
+}
+
+function formatPromoRenderJob(job: PromoRenderJobSnapshot) {
+  return {
+    job_id: job.jobId,
+    app_id: job.appId,
+    kind: job.kind,
+    status: job.status,
+    stage: job.stage,
+    done_frames: job.doneFrames,
+    total_frames: job.totalFrames,
+    fps: job.fps,
+    duration_sec: job.durationSec,
+    percent: job.percent,
+    queue_position: job.queuePosition,
+    elapsed_ms: job.elapsedMs,
+    eta_sec: job.etaSec,
+    error: job.error,
+  };
+}
+
+/**
+ * GET /api/promo/:appId/render-jobs/:jobId   (jobId 可以是 'current'，表示该工程当前未结束的任务)
+ * 任务状态只存进程内存：服务重启后这里的 job_id 会查不到，调用方据此如实提示「渲染被中断」。
+ */
+export async function handlePromoRenderJobGet(
+  res: http.ServerResponse,
+  req: http.IncomingMessage,
+  parsedUrl: ParsedUrl,
+  ctx: RequestContext | null,
+): Promise<void> {
+  const parts = parsedUrl.pathname.split('/');
+  const appId = decodeURIComponent(parts[3] || '');
+  const jobId = decodeURIComponent(parts[5] || '');
+  if (!appId || !jobId) {
+    sendJson(res, 400, { code: 4001, error: 'Invalid promo render job path' });
+    return;
+  }
+  const project = await miniprogramDB.getMiniprogramByAppId(appId);
+  if (!project) {
+    sendJson(res, 404, { code: 4004, error: `Project not found: ${appId}` });
+    return;
+  }
+  const viewer = resolveViewerFromRequest(req, parsedUrl, ctx);
+  if (!viewer || viewer.accountId !== project.accountId) {
+    sendJson(res, 403, { code: 4030, error: '仅项目作者本人可查看渲染任务进度' });
+    return;
+  }
+
+  if (jobId === 'current') {
+    const active = getActivePromoRenderJob(appId);
+    sendOk(res, { job: active ? formatPromoRenderJob(active) : null });
+    return;
+  }
+
+  const job = getPromoRenderJob(jobId);
+  if (!job || job.appId !== appId) {
+    sendJson(res, 404, {
+      code: 4041,
+      error: '渲染任务不存在或已随服务重启中断，请重新发起渲染',
+      reason: 'render_job_not_found',
+    });
+    return;
+  }
+  sendOk(res, formatPromoRenderJob(job));
 }

@@ -124,7 +124,7 @@ export function initializePromoTemplate(input: PromoTemplateInput): MiniprogramP
 - 类型: 动态宣传视频 / 海报（Promo）
 - 模板基座: \`${templateName}\`（确定性时间轴 \`window.__renderAt(t)\` + 16:9 视频 + 9:16 海报 + 服务端 1080p MP4/PNG 导出）
 - 公开访问路径: \`/promo/${input.appId}/\`
-- 渲染导出接口: \`POST ${apiPrefix}/render-video\`、\`POST ${apiPrefix}/render-poster\`
+- 渲染导出接口: \`POST ${apiPrefix}/render-video\`（异步任务：立刻返回 202 + \`job_id\`，用 \`GET ${apiPrefix}/render-jobs/<job_id>\` 轮询，\`jobId=current\` 查在跑的任务）、\`POST ${apiPrefix}/render-poster\`（单帧，同步返回）
 
 ## 宣传需求
 ${prompt}
@@ -440,7 +440,7 @@ async function triggerRender(kind) {
   const isVideo = kind === 'video';
   if (isVideo) exportingVideo.value = true;
   else exportingPoster.value = true;
-  exportStatus.value = isVideo ? '正在服务端渲染 1080p MP4 视频（约 10~20 秒）...' : '正在渲染高清海报 PNG...';
+  exportStatus.value = isVideo ? '正在服务端渲染 1080p MP4 视频...' : '正在渲染高清海报 PNG...';
   exportDownloadUrl.value = '';
   try {
     const endpoint = isVideo ? '/render-video' : '/render-poster';
@@ -458,21 +458,80 @@ async function triggerRender(kind) {
       throw new Error(json.error || '渲染失败');
     }
     const data = json.data || {};
-    renderedAssets.value = {
-      ...renderedAssets.value,
-      [isVideo ? 'video' : 'poster']: data,
-    };
-    exportDownloadUrl.value = data.download_url || data.url || '';
-    exportDownloadName.value = data.file_name || (isVideo ? 'promo.mp4' : 'poster.png');
-    exportStatus.value = isVideo
-      ? '1080p MP4 已渲染并保存至项目成品库（覆盖旧版本）！'
-      : '高清海报 PNG 已渲染并保存至项目成品库（覆盖旧版本）！';
+    if (isVideo) {
+      // 视频渲染是后台任务：POST 立刻返回 job_id，此时还没有任何成品可下载。
+      // 跟着轮询到真正结束，再重新拉一次成品清单拿 download_url。
+      exportStatus.value = renderProgressText(data);
+      await waitForRenderJob(data.job_id);
+      await fetchRenderedAssets();
+      const saved = renderedAssets.value.video;
+      exportDownloadUrl.value = (saved && (saved.download_url || saved.url)) || '';
+      exportDownloadName.value = (saved && saved.file_name) || 'promo.mp4';
+      exportStatus.value = '1080p MP4 已渲染并保存至项目成品库（覆盖旧版本）！';
+    } else {
+      renderedAssets.value = {
+        ...renderedAssets.value,
+        poster: data,
+      };
+      exportDownloadUrl.value = data.download_url || data.url || '';
+      exportDownloadName.value = data.file_name || 'poster.png';
+      exportStatus.value = '高清海报 PNG 已渲染并保存至项目成品库（覆盖旧版本）！';
+    }
   } catch (err) {
     exportStatus.value = '渲染失败：' + (err?.message || String(err));
   } finally {
     exportingVideo.value = false;
     exportingPoster.value = false;
   }
+}
+
+function authDownloadUrl(url) {
+  // 下载走的是浏览器原生 <a>，带不上 fetch 的凭据链；收不到 Cookie 时会拿到 401 的
+  // JSON 而不是视频。这里把 web 控制台存在同源 localStorage 里的 token 附到 URL 上，
+  // 服务端日志已对 _token 做了脱敏。
+  if (!url) return url;
+  try {
+    const token = localStorage.getItem('loomcraft_web_token') || '';
+    if (!token) return url;
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') + '_token=' + encodeURIComponent(token);
+  } catch (e) {
+    return url;
+  }
+}
+
+function renderProgressText(job) {
+  if (!job) return '正在渲染...';
+  if (job.status === 'queued') {
+    return job.queue_position > 0
+      ? '排队中（前面还有 ' + job.queue_position + ' 个渲染任务）...'
+      : '排队中，马上开始...';
+  }
+  if (job.stage === 'encode') return '逐帧渲染已完成（' + job.total_frames + ' 帧），正在编码 MP4...';
+  if (job.stage === 'prepare') return '正在启动无头 Chrome 并载入分镜（共 ' + job.total_frames + ' 帧）...';
+  const pct = Math.round(Number(job.percent || 0) * 100);
+  const eta = typeof job.eta_sec === 'number' ? '，预计还需 ' + job.eta_sec + ' 秒' : '';
+  return '正在逐帧渲染 ' + job.done_frames + '/' + job.total_frames + ' 帧（' + pct + '%）' + eta + '...';
+}
+
+async function waitForRenderJob(jobId) {
+  if (!jobId) throw new Error('服务端未返回渲染任务编号');
+  const startedAt = Date.now();
+  const timeoutMs = 15 * 60 * 1000;
+  while (Date.now() - startedAt < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const res = await fetch(API_PREFIX + '/render-jobs/' + encodeURIComponent(jobId), {
+      credentials: 'include',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.code !== 0) {
+      throw new Error(json.error || '读取渲染进度失败');
+    }
+    const job = json.data || {};
+    if (job.status === 'succeeded') return job;
+    if (job.status === 'failed') throw new Error(job.error || '服务端渲染失败');
+    exportStatus.value = renderProgressText(job);
+  }
+  throw new Error('渲染耗时超过 15 分钟，请稍后在成品库里确认结果');
 }
 
 onMounted(() => {
@@ -552,7 +611,7 @@ onUnmounted(() => {
         <template v-if="canManageRenders">
           <a
             v-if="renderedAssets.poster"
-            :href="renderedAssets.poster.download_url"
+            :href="authDownloadUrl(renderedAssets.poster.download_url)"
             :download="renderedAssets.poster.file_name"
             class="act-btn ready-dl"
             :title="'下载已保存的高清海报（' + formatSize(renderedAssets.poster.file_size) + '）'"
@@ -564,7 +623,7 @@ onUnmounted(() => {
           </button>
           <a
             v-if="renderedAssets.video"
-            :href="renderedAssets.video.download_url"
+            :href="authDownloadUrl(renderedAssets.video.download_url)"
             :download="renderedAssets.video.file_name"
             class="act-btn ready-dl"
             :title="'下载已保存的 1080p 视频（' + formatSize(renderedAssets.video.file_size) + '）'"
@@ -578,7 +637,7 @@ onUnmounted(() => {
         <template v-else-if="rendersLoaded">
           <a
             v-if="renderedAssets.poster"
-            :href="renderedAssets.poster.download_url"
+            :href="authDownloadUrl(renderedAssets.poster.download_url)"
             :download="renderedAssets.poster.file_name"
             class="act-btn ready-dl"
             :title="'下载作者已渲染好的高清海报（' + formatSize(renderedAssets.poster.file_size) + '）'"
@@ -587,7 +646,7 @@ onUnmounted(() => {
           </a>
           <a
             v-if="renderedAssets.video"
-            :href="renderedAssets.video.download_url"
+            :href="authDownloadUrl(renderedAssets.video.download_url)"
             :download="renderedAssets.video.file_name"
             class="act-btn primary"
             :title="'下载作者已渲染好的 1080p MP4（' + formatSize(renderedAssets.video.file_size) + '）'"
@@ -606,7 +665,7 @@ onUnmounted(() => {
 
     <div v-if="!isExportMode && exportStatus" class="export-banner">
       <span>{{ exportStatus }}</span>
-      <a v-if="exportDownloadUrl" :href="exportDownloadUrl" :download="exportDownloadName" target="_blank" rel="noopener" class="dl-link">
+      <a v-if="exportDownloadUrl" :href="authDownloadUrl(exportDownloadUrl)" :download="exportDownloadName" target="_blank" rel="noopener" class="dl-link">
         立即下载 {{ exportDownloadName }}
       </a>
     </div>

@@ -65,3 +65,21 @@ describe('账号宠物资源接口', () => {
     expect(petHandlerSource).toContain('Cache-Control", "public, max-age=86400, must-revalidate"');
   });
 });
+
+describe('宣传片渲染的异步任务接线', () => {
+  const projectHandlersSource = fs.readFileSync(new URL('./project-handlers.ts', import.meta.url), 'utf8');
+
+  it('视频渲染立刻返回 202 + job_id，不再同步等完 140 秒', () => {
+    // 分钟级的同步请求会被 nginx 的 proxy_read_timeout 提前切断，前端看到 504
+    expect(projectHandlersSource).toContain('startPromoRenderJob({');
+    expect(projectHandlersSource).toContain('sendJson(res, 202, {');
+    expect(projectHandlersSource).toContain('kind: \'video\'');
+  });
+
+  it('提供按 job_id 轮询与 current 复用查询的只读接口', () => {
+    expect(serverSource).toContain('parsedUrl.pathname.match(/^\\/api\\/promo\\/[^/]+\\/render-jobs\\/[^/]+$/) && req.method === "GET"');
+    expect(serverSource).toContain('await handlePromoRenderJobGet(res, req, parsedUrl, ctx)');
+    expect(projectHandlersSource).toContain("if (jobId === 'current')");
+    expect(projectHandlersSource).toContain("reason: 'render_job_not_found'");
+  });
+});

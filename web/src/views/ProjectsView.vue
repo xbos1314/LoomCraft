@@ -841,7 +841,8 @@
                   <div>更新时间：{{ new Date(promoRenders.video.rendered_at).toLocaleString('zh-CN') }}</div>
                 </div>
                 <div v-else style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 12px;">
-                  尚未渲染视频成品。点击下方按钮渲染 1080p MP4（约 10~20 秒），完成后所有访客可直接高速下载。
+                  尚未渲染视频成品。点击下方按钮发起 1080p MP4 渲染：逐帧驱动无头 Chrome 约需 2~3 分钟，
+                  渲染在服务端后台进行，可以关掉本页面，稍后回来接上进度。
                 </div>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                   <button
@@ -851,7 +852,7 @@
                     @click="doPromoRender('video')"
                   >
                     <SvgIcon name="film" :size="13" />
-                    <span>{{ promoRenderingKind === 'video' ? '正在渲染 MP4...' : (promoRenders.video ? '重新渲染 MP4' : '渲染 1080p MP4') }}</span>
+                    <span>{{ promoRenderingKind === 'video' ? '渲染中...' : (promoRenders.video ? '重新渲染 MP4' : '渲染 1080p MP4') }}</span>
                   </button>
                   <a
                     v-if="promoRenders.video"
@@ -871,6 +872,24 @@
                     <SvgIcon name="trash" :size="13" />
                     <span>删除</span>
                   </button>
+                </div>
+                <div v-if="promoRenderJob" style="margin-top: 12px;">
+                  <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 6px;">
+                    {{ promoRenderProgressText }}
+                  </div>
+                  <div style="height: 6px; border-radius: 3px; background: var(--bg-elevated); overflow: hidden;">
+                    <div
+                      :style="{
+                        width: Math.round(Number(promoRenderJob.percent || 0) * 100) + '%',
+                        height: '100%',
+                        background: '#38bdf8',
+                        transition: 'width .4s ease',
+                      }"
+                    ></div>
+                  </div>
+                  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">
+                    渲染在服务端后台进行，可以离开本页面；回来后会自动接上进度。
+                  </div>
                 </div>
               </div>
             </div>
@@ -1054,7 +1073,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { api } from '../api/client';
 import { appendAuthTokenToUrl, buildPublicShareUrl, hasPerm, sessionStore, showToast } from '../stores/session';
 import { useDispatchSession } from '../utils/dispatch-session';
@@ -1203,6 +1222,10 @@ const promoRenders = ref<{ can_manage: boolean; video: any | null; poster: any |
 });
 const promoRendersLoading = ref(false);
 const promoRenderingKind = ref<'' | 'poster' | 'video'>('');
+/** 服务端视频渲染是后台任务，这里是它的实时进度快照 */
+const promoRenderJob = ref<any>(null);
+let promoRenderPollTimer: ReturnType<typeof setTimeout> | null = null;
+let promoRenderPollToken = 0;
 const allRoles = ref<any[]>([]);
 const directoryUsers = ref<any[]>([]);
 
@@ -1764,6 +1787,11 @@ async function openDetail(appId: string) {
     promoRenders.value = { can_manage: false, video: null, poster: null };
     if (d.project.kind === 'promo') {
       void loadPromoRenders();
+      void resumePromoRenderJob(d.project.appId);
+    } else {
+      stopPromoRenderPolling();
+      promoRenderJob.value = null;
+      promoRenderingKind.value = '';
     }
   } catch (err: any) {
     showToast(err?.message || '读取项目详情失败', 'error');
@@ -1798,27 +1826,124 @@ async function loadPromoRenders() {
 async function doPromoRender(kind: 'poster' | 'video') {
   const appId = detail.value?.project?.appId;
   if (!appId || promoRenderingKind.value) return;
-  promoRenderingKind.value = kind;
+
+  // 视频是后台任务：发起后立刻返回 job_id，进度靠轮询，页面关掉也不会中断渲染
+  if (kind === 'video') {
+    promoRenderingKind.value = 'video';
+    try {
+      const job = await api.renderPromoVideo(appId);
+      promoRenderJob.value = job;
+      if (job?.reused) showToast('已有渲染任务在跑，直接接上它的进度', 'info');
+      startPromoRenderPolling(appId, job.job_id);
+    } catch (err: any) {
+      promoRenderingKind.value = '';
+      promoRenderJob.value = null;
+      showToast(err?.message || '发起渲染失败', 'error');
+    }
+    return;
+  }
+
   try {
-    const res =
-      kind === 'video'
-        ? await api.renderPromoVideo(appId)
-        : await api.renderPromoPoster(appId, { mode: 'poster', timestamp: 0 });
+    const res = await api.renderPromoPoster(appId, { mode: 'poster', timestamp: 0 });
     promoRenders.value = {
       ...promoRenders.value,
       can_manage: true,
-      [kind]: res,
+      poster: res,
     };
-    showToast(
-      kind === 'video'
-        ? '1080p MP4 视频已渲染并保存至项目成品库'
-        : '高清海报 PNG 已渲染并保存至项目成品库',
-      'success',
-    );
+    showToast('高清海报 PNG 已渲染并保存至项目成品库', 'success');
   } catch (err: any) {
     showToast(err?.message || '服务端渲染失败', 'error');
   } finally {
     promoRenderingKind.value = '';
+  }
+}
+
+function stopPromoRenderPolling() {
+  promoRenderPollToken += 1;
+  if (promoRenderPollTimer) {
+    clearTimeout(promoRenderPollTimer);
+    promoRenderPollTimer = null;
+  }
+}
+
+const promoRenderProgressText = computed(() => {
+  const job = promoRenderJob.value;
+  if (!job) return '';
+  if (job.status === 'queued') {
+    return job.queue_position > 0 ? `排队中（前面还有 ${job.queue_position} 个渲染任务）` : '排队中，马上开始...';
+  }
+  if (job.stage === 'encode') return `逐帧渲染已完成（${job.total_frames} 帧），正在编码 MP4...`;
+  if (job.stage === 'prepare') return `正在启动无头 Chrome 并载入分镜（共 ${job.total_frames} 帧）...`;
+  const pct = Math.round(Number(job.percent || 0) * 100);
+  const eta = typeof job.eta_sec === 'number' ? ` · 预计还需 ${job.eta_sec}s` : '';
+  return `正在逐帧渲染 ${job.done_frames}/${job.total_frames} 帧（${pct}%）${eta}`;
+});
+
+/**
+ * 轮询渲染任务。任务状态存在服务端进程内存里，服务重启后 job_id 就查不到了：
+ * 这时如实告诉作者「已中断」，不猜它到底跑完没跑完。
+ */
+function startPromoRenderPolling(appId: string, jobId: string) {
+  stopPromoRenderPolling();
+  const token = promoRenderPollToken;
+  let consecutiveFailures = 0;
+
+  const tick = async () => {
+    if (token !== promoRenderPollToken) return;
+    try {
+      const job = await api.getPromoRenderJob(appId, jobId);
+      if (token !== promoRenderPollToken) return;
+      consecutiveFailures = 0;
+      if (job.status === 'succeeded') {
+        promoRenderJob.value = null;
+        promoRenderingKind.value = '';
+        showToast('1080p MP4 视频已渲染并保存至项目成品库', 'success');
+        await loadPromoRenders();
+        return;
+      }
+      if (job.status === 'failed') {
+        promoRenderJob.value = null;
+        promoRenderingKind.value = '';
+        showToast(job.error || '服务端渲染失败', 'error');
+        return;
+      }
+      promoRenderJob.value = job;
+      promoRenderPollTimer = setTimeout(() => void tick(), 2000);
+    } catch (err: any) {
+      if (token !== promoRenderPollToken) return;
+      if (err?.status === 404) {
+        promoRenderJob.value = null;
+        promoRenderingKind.value = '';
+        showToast(err?.message || '渲染任务已中断（服务可能重启过），请重新发起渲染', 'error');
+        return;
+      }
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= 6) {
+        promoRenderJob.value = null;
+        promoRenderingKind.value = '';
+        showToast(err?.message || '读取渲染进度失败，请刷新后确认成品', 'error');
+        return;
+      }
+      promoRenderPollTimer = setTimeout(() => void tick(), 3000);
+    }
+  };
+  void tick();
+}
+
+/** 打开详情页时接上仍在进行的渲染任务（刷新页面、切走再回来都不会丢进度） */
+async function resumePromoRenderJob(appId: string) {
+  stopPromoRenderPolling();
+  promoRenderJob.value = null;
+  promoRenderingKind.value = '';
+  try {
+    const res = await api.getActivePromoRenderJob(appId);
+    const job = res?.job || null;
+    if (!job) return;
+    promoRenderJob.value = job;
+    promoRenderingKind.value = 'video';
+    startPromoRenderPolling(appId, job.job_id);
+  } catch {
+    // 没有权限或后端不可达时，不影响详情页其它信息
   }
 }
 
@@ -2045,6 +2170,7 @@ async function removeProject() {
 }
 
 onMounted(load);
+onUnmounted(stopPromoRenderPolling);
 </script>
 
 <style scoped>
