@@ -491,4 +491,40 @@ describe('Public Custom API Auth, Author-Only Promo Renders & Project Remix', ()
     );
     expect(inbound?.sessionId).toBe(ctxSessionId);
   });
+
+  it('keeps the entry HTML revalidating so a rebuild reaches the browser', async () => {
+    const promoProject = (await miniprogramDB.getMiniprogramByAppId(promoAppId))!;
+    const assetsDir = path.join(promoProject.distDir, 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    fs.writeFileSync(path.join(assetsDir, 'index-BVK6ocEs.js'), 'console.log("promo")');
+    const ctx = { accountId: 'acc_author', username: 'author1' };
+
+    // 入口 HTML 一旦带 max-age，浏览器在有效期内根本不会回服务器：重新构建后
+    // 页面还是旧 bundle，前端行为跟着旧代码走（点渲染秒成功就是这么来的）。
+    const entry = createMockRes();
+    await projectHandlers.handleProjectRuntimePublic(
+      entry.res,
+      createMockReq({ method: 'GET' }),
+      makeParsedUrl(`/preview/promo/${promoAppId}/`),
+      ctx,
+      { routeKind: 'promo', isPreview: true },
+    );
+    await entry.done;
+    expect(entry.getStatus()).toBe(200);
+    expect(entry.getHeaders()['cache-control']).toBe('no-cache');
+    expect(entry.getHeaders()['etag']).toBeTruthy();
+
+    // 带内容 hash 的产物 URL 与内容一一对应，可以长期缓存；预览页 URL 带凭证，
+    // 缓存范围必须 private，不能让共享缓存留一份带 token 的响应。
+    const asset = createMockRes();
+    await projectHandlers.handleProjectRuntimePublic(
+      asset.res,
+      createMockReq({ method: 'GET' }),
+      makeParsedUrl(`/preview/promo/${promoAppId}/assets/index-BVK6ocEs.js`),
+      ctx,
+      { routeKind: 'promo', isPreview: true },
+    );
+    await asset.done;
+    expect(asset.getHeaders()['cache-control']).toBe('private, max-age=31536000, immutable');
+  });
 });

@@ -1862,11 +1862,22 @@ export async function handleProjectRuntimePublic(
     void miniprogramDB.incrementMiniprogramViewCount(appId);
   }
 
-  // Built artifacts are rebuilt in place, so their names carry no content hash.
-  // A short TTL plus ETag still removes the repeat download on every navigation.
+  // 入口 HTML 决定了页面加载哪一份 JS，必须每次回源校验。
+  // 它一旦被缓存，重新构建后的产物就进不了用户的浏览器：浏览器不会回服务器，
+  // 继续跑旧 bundle，表现为「代码改了、作品页行为没变」。带 ETag 的条件请求
+  // 在内容未变时只回 304，代价远小于一次全量传输。
+  // Vite 产出的 /assets/* 文件名含内容 hash，URL 与内容一一对应，可以长期 immutable；
+  // 其余文件（图片、音频、上传物）名字不带 hash，保留短 TTL 并靠 ETag 兜底。
+  // 预览页 URL 带 _token，缓存范围必须是 private，不能让共享缓存留存带凭证的响应。
+  const cacheScope = options.isPreview ? 'private' : 'public';
+  const cacheControl = isEntry
+    ? 'no-cache'
+    : /^\/assets\/.+-[A-Za-z0-9_-]{8}\.(?:js|mjs|css)$/i.test(relative)
+      ? `${cacheScope}, max-age=31536000, immutable`
+      : `${cacheScope}, max-age=3600`;
   if (sendStaticAsset(req, res, safeFile, {
     contentType: getMimeTypeFromFileName(safeFile),
-    cacheControl: 'public, max-age=3600',
+    cacheControl,
   })) return;
   sendBrandHtml(res, 404, '构建产物缺失', '请先在项目管理中执行构建后再访问。');
 }
